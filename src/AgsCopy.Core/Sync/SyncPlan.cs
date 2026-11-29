@@ -94,7 +94,14 @@ public sealed class SyncPlan
     }
 
     private static bool UpToDate(SyncEntry s, SyncEntry d, bool gz) =>
-        !d.IsDirectory && (d.ModifiedUtc - s.ModifiedUtc).Duration() <= TimeTolerance && (gz || d.Size == s.Size);
+        !d.IsDirectory && ((d.ModifiedUtc - s.ModifiedUtc).Duration() <= TimeTolerance || !Storable(s.ModifiedUtc)) && (gz || d.Size == s.Size);
+
+    /// <summary>
+    /// Whether every destination keeps this modification time. A NAS stops at 2446 (ext4), SFTP at 2106,
+    /// FAT starts at 1980: a source file dated 4501 never gets its own time there, and compared by time
+    /// it would be copied again at every run. Such files are compared by size alone.
+    /// </summary>
+    private static bool Storable(DateTime utc) => utc.Year is >= 1980 and < 2100;
 
     /// <summary>
     /// One folder of both trees, compared as soon as it is read: what the streaming run copies from it,

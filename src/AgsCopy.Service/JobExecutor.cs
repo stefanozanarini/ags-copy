@@ -395,6 +395,12 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             if (notes.Count > 0) record.Message = string.Join(" ", notes);
             record.EndUtc = DateTime.UtcNow;
             if (record.Outcome == RunOutcome.Running) record.Outcome = RunOutcome.Failed;
+            // A run stopped half-way never adds up the part it was in: what that part copied is in the live counters.
+            if (record.Outcome is RunOutcome.Cancelled or RunOutcome.Failed)
+            {
+                record.FilesCopied = Math.Max(record.FilesCopied, rj.Files);
+                record.BytesCopied = Math.Max(record.BytesCopied, rj.Bytes);
+            }
 
             // The copy engine lists what it deleted itself; robocopy's deletions come from its log.
             var found = new LogFindings(destinations, job.Mode == CopyMode.Mirror && !job.Options.KeepVersions);

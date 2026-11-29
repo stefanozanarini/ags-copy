@@ -264,6 +264,17 @@ public sealed class SyncEngineTests : IDisposable
     }
 
     [Fact]
+    public void A_date_no_destination_keeps_is_compared_by_size()
+    {
+        // Seen on a share: a PDF dated 4501, stored on the NAS as 2446.
+        var src = new[] { new SyncEntry("a.pdf", false, 10, new DateTime(4501, 1, 1, 0, 0, 0, DateTimeKind.Utc)) };
+        var copy = new SyncEntry("a.pdf", false, 10, new DateTime(2446, 5, 11, 0, 38, 55, DateTimeKind.Utc));
+        Assert.Empty(SyncPlan.Build(src, [copy], false).Copies);
+        Assert.Empty(SyncPlan.Compare(src, [copy], false).Copies);
+        Assert.Single(SyncPlan.Build(src, [copy with { Size = 11 }], false).Copies);
+    }
+
+    [Fact]
     public void Compressible_types()
     {
         Assert.True(Compression.IsCompressible("db.mdb"));
