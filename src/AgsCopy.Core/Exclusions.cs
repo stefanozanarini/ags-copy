@@ -10,7 +10,7 @@ namespace AgsCopy.Core;
 public sealed class Exclusions(CopyJob job)
 {
     private readonly List<string> _files = job.Options.FilesExcluded.Select(Clean).Where(p => p.Length > 0).ToList();
-    private readonly List<string> _dirs = job.Options.ExcludeDirectories.Select(Clean).Where(p => p.Length > 0).ToList();
+    private readonly List<string> _dirs = job.Options.DirectoriesExcluded.Select(Clean).Where(p => p.Length > 0).ToList();
     private readonly string _source = job.Source.Path;
 
     /// <param name="relative">Path below the source or destination root, '/' or '\' separated.</param>

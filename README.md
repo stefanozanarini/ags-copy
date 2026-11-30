@@ -89,6 +89,12 @@ through AGS-Copy's own copy engine. The interface is in Italian (default) and En
   (LibreOffice). They are open or gone while the copy runs and only brought warnings. Excel's
   own temporary files have no extension and cannot be told apart. Copies of them already in a
   mirror's destination stay: robocopy does not purge what it excludes.
+- **NAS system folders** are excluded by default in every job, those saved before included
+  (option next to the folders to exclude): `@eaDir`, `#recycle`, `#snapshot` and
+  `.SynologyWorkingDirectory` (Synology), `@Recycle`, `@Recently-Snapshot` and `.@__thumb`
+  (QNAP). A NAS makes them for itself (thumbnails, extended attributes, recycle bin, snapshots):
+  a mirror to a NAS would delete them at every run and the NAS make them again. Excluded on both
+  sides, they are neither copied nor deleted.
 - **File versions** (optional, per job): before each copy, destination files that robocopy
   would overwrite or (in Mirror) delete are moved to
   `Destination\_AGS-Copy-Versions\<yyyy-MM-dd_HHmmss>\`, keeping their relative path.

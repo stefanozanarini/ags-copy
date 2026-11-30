@@ -291,6 +291,22 @@ public sealed class CopyOptions
     /// <summary>/XD names or full paths.</summary>
     public List<string> ExcludeDirectories { get; set; } = [];
 
+    /// <summary>
+    /// The folders a NAS makes for itself are left out on both sides: a mirror to a NAS would delete them
+    /// at every run, and the NAS make them again. On by default, jobs saved before included.
+    /// </summary>
+    public bool ExcludeNasFolders { get; set; } = true;
+
+    /// <summary>
+    /// Synology: @eaDir (thumbnails, extended attributes), #recycle, #snapshot, .SynologyWorkingDirectory
+    /// (Synology Drive). QNAP: @Recycle, @Recently-Snapshot, .@__thumb.
+    /// </summary>
+    public static readonly IReadOnlyList<string> NasFolders = ["@eaDir", "#recycle", "#snapshot", ".SynologyWorkingDirectory", "@Recycle", "@Recently-Snapshot", ".@__thumb"];
+
+    /// <summary>The folders left out: the job's own and, when on, those of a NAS.</summary>
+    [JsonIgnore]
+    public IEnumerable<string> DirectoriesExcluded => ExcludeNasFolders ? ExcludeDirectories.Concat(NasFolders.Where(p => !ExcludeDirectories.Contains(p, StringComparer.OrdinalIgnoreCase))) : ExcludeDirectories;
+
     /// <summary>Advanced: extra robocopy switches appended as typed.</summary>
     public string? ExtraArguments { get; set; }
 }

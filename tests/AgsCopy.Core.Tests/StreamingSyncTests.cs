@@ -199,6 +199,21 @@ public sealed class StreamingSyncTests : IDisposable
     }
 
     [Fact]
+    public async Task A_mirror_leaves_the_folders_a_NAS_makes()
+    {
+        Write(Src, "docs/a.txt", "a");
+        Write(Dst, "docs/@eaDir/a.txt@SynoEAStream", "x");
+        Write(Dst, "#recycle/old.txt", "x");
+
+        var r = await Run(Job(CopyMode.Mirror));
+
+        Assert.True(File.Exists(Path.Combine(Dst, "docs", "@eaDir", "a.txt@SynoEAStream")));
+        Assert.True(File.Exists(Path.Combine(Dst, "#recycle", "old.txt")));
+        Assert.Equal(0, r.DeletedCount);
+        Assert.Equal(1, r.FilesCopied);
+    }
+
+    [Fact]
     public async Task A_deep_extra_folder_is_deleted_whole_with_its_size()
     {
         Write(Src, "keep.txt", "k");

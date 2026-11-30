@@ -23,7 +23,7 @@ public static class ParallelPlan
         if (job.Options.Processes <= 1) return full;
 
         var names = topLevelDirNames
-            .Where(n => !IsExcluded(job.Options.ExcludeDirectories, src, n))
+            .Where(n => !IsExcluded(job.Options.DirectoriesExcluded, src, n))
             .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
             .ToList();
         if (names.Count < 2) return full;

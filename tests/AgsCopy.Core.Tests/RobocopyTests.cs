@@ -168,6 +168,27 @@ public class RobocopyArgsTests
     {
         var job = System.Text.Json.JsonSerializer.Deserialize<CopyJob>("""{"Name":"old","Options":{"ExcludeFiles":["*.bak"]}}""", Json.Options)!;
         Assert.True(job.Options.ExcludeOfficeTemp);
+        Assert.True(job.Options.ExcludeNasFolders);
+    }
+
+    [Fact]
+    public void NAS_system_folders_are_left_out_unless_turned_off()
+    {
+        var job = Job(CopyMode.Mirror);
+        job.Options.ExcludeDirectories = ["Temp", "@eaDir"];
+        var a = RobocopyArgs.Build(job, @"C:\a", @"D:\b", RobocopyPass.Full, false, null, false);
+        var xd = a.Skip(a.IndexOf("/XD") + 1).TakeWhile(x => !x.StartsWith('/')).ToList();
+        Assert.Equal(["Temp", "@eaDir", "#recycle", "#snapshot", ".SynologyWorkingDirectory", "@Recycle", "@Recently-Snapshot", ".@__thumb", Versions.FolderName], xd);
+        var exclusions = new Exclusions(job);
+        Assert.True(exclusions.Excludes("Rivoli/transito/@eaDir", true));
+        Assert.True(exclusions.Excludes("#RECYCLE", true));
+        Assert.False(exclusions.Excludes("@eaDir", false)); // a file of that name is copied
+        Assert.False(exclusions.Excludes("Rivoli", true));
+
+        job.Options.ExcludeNasFolders = false;
+        a = RobocopyArgs.Build(job, @"C:\a", @"D:\b", RobocopyPass.Full, false, null, false);
+        Assert.Equal(["Temp", "@eaDir", Versions.FolderName], a.Skip(a.IndexOf("/XD") + 1).TakeWhile(x => !x.StartsWith('/')));
+        Assert.False(new Exclusions(job).Excludes("#recycle", true));
     }
 
     [Fact]
@@ -209,7 +230,7 @@ public class RobocopyArgsTests
         var a = RobocopyArgs.Build(job, @"C:\a", @"D:\b", RobocopyPass.Root, false, null, false, ["One", "Two"]);
         Assert.DoesNotContain("/E", a);
         var xd = a.IndexOf("/XD");
-        Assert.Equal(["Temp", Versions.FolderName, "One", "Two"], a.Skip(xd + 1).Take(4));
+        Assert.Equal(["Temp", .. CopyOptions.NasFolders, Versions.FolderName, "One", "Two"], a.Skip(xd + 1).TakeWhile(x => !x.StartsWith('/')));
     }
 
     [Fact]

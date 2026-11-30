@@ -239,6 +239,7 @@
                                         <TextBlock Text="{l:T options.xd}" Style="{StaticResource FieldLabel}" />
                                         <TextBox Text="{Binding ExcludeDirectories}" AcceptsReturn="True" Height="80" VerticalScrollBarVisibility="Auto" />
                                         <TextBlock Text="{l:T options.xd.hint}" Style="{StaticResource Hint}" />
+                                        <CheckBox Content="{l:T options.nasfolders}" IsChecked="{Binding ExcludeNasFolders}" Margin="0,6,0,0" />
                                     </StackPanel>
                                 </Grid>
                             </StackPanel>

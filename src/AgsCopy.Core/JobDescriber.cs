@@ -89,6 +89,7 @@ public static class JobDescriber
         if (o.ExcludeFiles.Count > 0) Add(SummaryLevel.Info, "sum.xf", string.Join(", ", o.ExcludeFiles));
         if (o.ExcludeOfficeTemp) Add(SummaryLevel.Info, "sum.officetemp");
         if (o.ExcludeDirectories.Count > 0) Add(SummaryLevel.Info, "sum.xd", string.Join(", ", o.ExcludeDirectories));
+        if (o.ExcludeNasFolders) Add(SummaryLevel.Info, "sum.nasfolders");
         if (o.ExcludeOlder) Add(SummaryLevel.Info, "sum.xo");
         if (!sftp) Add(SummaryLevel.Info, "sum.props." + o.FileProperties);
         if (o.AutoTune) Add(SummaryLevel.Info, "sum.speed.auto");

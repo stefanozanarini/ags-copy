@@ -307,6 +307,7 @@ public sealed class JobEditorViewModel : ObservableObject
         ExcludeFiles = string.Join(Environment.NewLine, o.ExcludeFiles);
         ExcludeOfficeTemp = o.ExcludeOfficeTemp;
         ExcludeDirectories = string.Join(Environment.NewLine, o.ExcludeDirectories);
+        ExcludeNasFolders = o.ExcludeNasFolders;
         ExtraArguments = o.ExtraArguments ?? "";
 
         var s = job.Schedule;
@@ -513,6 +514,7 @@ public sealed class JobEditorViewModel : ObservableObject
     public string ExcludeFiles { get; set; }
     public bool ExcludeOfficeTemp { get; set; }
     public string ExcludeDirectories { get; set; }
+    public bool ExcludeNasFolders { get; set; }
     public string ExtraArguments { get; set; }
 
     // Schedule
@@ -649,6 +651,7 @@ public sealed class JobEditorViewModel : ObservableObject
         o.ExcludeFiles = Lines(ExcludeFiles);
         o.ExcludeOfficeTemp = ExcludeOfficeTemp;
         o.ExcludeDirectories = Lines(ExcludeDirectories);
+        o.ExcludeNasFolders = ExcludeNasFolders;
         o.ExtraArguments = string.IsNullOrWhiteSpace(ExtraArguments) ? null : ExtraArguments.Trim();
 
         var s = job.Schedule;
