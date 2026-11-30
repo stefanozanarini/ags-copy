@@ -85,8 +85,9 @@ through AGS-Copy's own copy engine. The interface is in Italian (default) and En
   Network sources cannot use VSS.
 - **Office temporary files** are excluded by default in every job, those saved before included
   (option next to the files to exclude): `~$*` (the owner files of Word, Excel and PowerPoint),
-  `~*.tmp` (Word), `ppt*.tmp` (PowerPoint), `*.laccdb` and `*.ldb` (Access locks) and `.~lock.*#`
-  (LibreOffice). They are open or gone while the copy runs and only brought warnings. Excel's
+  `~*.tmp` (Word), `ppt*.tmp` (PowerPoint), `*.laccdb` and `*.ldb` (Access locks), `.~lock.*#`
+  (LibreOffice) and `Thumbs.db` (the thumbnail cache Explorer writes in folders of pictures and
+  keeps open while it shows them). They are open or gone while the copy runs and only brought warnings. Excel's
   own temporary files have no extension and cannot be told apart. Copies of them already in a
   mirror's destination stay: robocopy does not purge what it excludes.
 - **NAS system folders** are excluded by default in every job, those saved before included
