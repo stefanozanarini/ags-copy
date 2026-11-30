@@ -279,4 +279,12 @@ public sealed class WalkActivity
     public bool Compare { get; set; }
     public long FilesToCopy { get; set; }
     public long BytesToCopy { get; set; }
+
+    /// <summary>A mirror removing from the destination what the source no longer has: files and folders done of the total.</summary>
+    public bool RemovingExtras { get; set; }
+    public bool ExtrasRemoved { get; set; }
+    public long Extras { get; set; }
+    public long ExtrasDone { get; set; }
+    public long ExtraFilesDeleted { get; set; }
+    public string? ExtraCurrent { get; set; }
 }

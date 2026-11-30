@@ -90,6 +90,38 @@ public sealed class SyncWalkProgress
         Interlocked.Add(ref _bytes, bytes);
         OnPlanned?.Invoke(bytes);
     }
+
+    private long _extras, _extrasDone, _extraFilesDeleted;
+    private string? _extraCurrent;
+
+    /// <summary>A mirror removing from the destination what the source no longer has.</summary>
+    public volatile bool RemovingExtras;
+    public volatile bool ExtrasRemoved;
+    /// <summary>Files and folders the mirror removes (a folder with all it holds), and how many are done.</summary>
+    public long Extras => Interlocked.Read(ref _extras);
+    public long ExtrasDone => Interlocked.Read(ref _extrasDone);
+    /// <summary>Files deleted so far, those inside extra folders included.</summary>
+    public long ExtraFilesDeleted => Interlocked.Read(ref _extraFilesDeleted);
+    /// <summary>A folder or file being removed (with many threads, one of them).</summary>
+    public string? ExtraCurrent => Volatile.Read(ref _extraCurrent);
+
+    internal void StartRemoving(long items)
+    {
+        Interlocked.Exchange(ref _extras, items);
+        RemovingExtras = true;
+    }
+
+    internal void Removing(string path) => Volatile.Write(ref _extraCurrent, path);
+
+    internal void FileDeleted() => Interlocked.Increment(ref _extraFilesDeleted);
+
+    internal void Removed() => Interlocked.Increment(ref _extrasDone);
+
+    internal void DoneRemoving()
+    {
+        RemovingExtras = false;
+        ExtrasRemoved = true;
+    }
 }
 
 /// <summary>
@@ -245,7 +277,7 @@ public static class SyncEngine
         if (settings.ExtrasFirst)
         {
             await walking.ConfigureAwait(false);
-            run.HandleExtras(extras);
+            run.HandleExtras(extras, walk.Progress);
             await run.CopyAsync(queue.Reader, settings.Threads).ConfigureAwait(false);
         }
         else
@@ -260,7 +292,7 @@ public static class SyncEngine
                 // A walk that stopped half-way: the copies already queued still finish before the error is told.
                 await copying.ConfigureAwait(false);
             }
-            run.HandleExtras(extras);
+            run.HandleExtras(extras, walk.Progress);
         }
 
         result.FilesSkipped = unchanged;
@@ -360,7 +392,8 @@ public static class SyncEngine
             Interlocked.Add(ref unchanged, c.Unchanged);
             foreach (var x in c.Extras)
             {
-                var (files, bytes) = x.IsDirectory ? CountTree(pair.Target, x.Relative) : (1, x.Size);
+                // A folder the mirror deletes is counted while it is deleted, not read twice.
+                var (files, bytes) = !x.IsDirectory ? (1, x.Size) : run.DeletesExtras ? (0, 0) : CountTree(pair.Target, x.Relative);
                 extras.Enqueue(new SyncExtra(x, files, bytes));
             }
             foreach (var (sub, exists) in c.Folders)
@@ -428,7 +461,7 @@ public static class SyncEngine
         private readonly string _versionsRoot = Versions.FolderName + "/" + settings.StartLocal.ToString(Versions.StampFormat, CultureInfo.InvariantCulture);
         private readonly ConcurrentQueue<CopyError> _errors = new();
         private readonly ConcurrentQueue<VersionMove> _archived = new();
-        private readonly ConcurrentDictionary<string, bool> _archiveDirs = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, Lazy<bool>> _archiveDirs = new(StringComparer.OrdinalIgnoreCase);
         private long _copied, _bytes, _compressed, _failed, _archivedCount;
 
         public SyncResult Result { get; } = new();
@@ -518,35 +551,186 @@ public static class SyncEngine
             }
         }
 
-        public void HandleExtras(IEnumerable<SyncExtra> extras)
+        /// <summary>A mirror that deletes its extras rather than keeping them as versions.</summary>
+        public bool DeletesExtras => settings.Mode == CopyMode.Mirror && !settings.KeepVersions;
+
+        /// <summary>
+        /// Counts the extras and, in a mirror, deletes them or moves them to the versions folder. Over a
+        /// network share each request waits on the server, and a run removing years of leftovers would take
+        /// days one item at a time: the extras are shared among as many threads as the copy, and so are the
+        /// folders inside an extra folder, each read once, its files deleted, then the folder when it is empty.
+        /// </summary>
+        public void HandleExtras(IEnumerable<SyncExtra> extras, SyncWalkProgress? shown = null)
         {
-            using var target = openTarget();
-            foreach (var x in extras)
+            var all = extras.ToList();
+            foreach (var x in all)
             {
                 if (x.Entry.IsDirectory) Result.DirsExtra++;
-                Result.FilesExtra += x.Files;
-                if (settings.Mode != CopyMode.Mirror) continue;
+                // What a deleted folder held is counted below, while it is deleted.
+                if (!(x.Entry.IsDirectory && DeletesExtras)) Result.FilesExtra += x.Files;
+            }
+            if (settings.Mode != CopyMode.Mirror || all.Count == 0) return;
+            shown?.StartRemoving(all.Count);
+            var deleted = new ConcurrentQueue<string>();
+            long deletedCount = 0, filesInFolders = 0;
+
+            // A whole extra done: told in the log, the report and the index.
+            void Done(ITargetStore target, Removal root)
+            {
+                var x = root.Extra;
+                if (!root.Failed)
+                {
+                    log($"*EXTRA {(x.Entry.IsDirectory ? "Dir" : "File")}\t{(x.Entry.IsDirectory ? root.Bytes : x.Bytes)}\t{target.Display(x.Entry.Relative)}\tdeleted");
+                    index?.Remove(x.Entry.Relative, x.Entry.IsDirectory);
+                    if (Interlocked.Increment(ref deletedCount) <= RunReport.MaxListedItems) deleted.Enqueue(target.Display(x.Entry.Relative));
+                }
+                shown?.Removed();
+            }
+
+            // One listing or one subfolder less to wait for: the folder goes once it has none.
+            void Finish(ITargetStore target, Removal node)
+            {
+                while (Interlocked.Decrement(ref node.Pending) == 0)
+                {
+                    if (!node.Failed)
+                    {
+                        try
+                        {
+                            target.Delete(node.Relative, true);
+                        }
+                        catch (Exception e) when (IsIo(e))
+                        {
+                            Failed(target, node, node.Relative, e);
+                        }
+                    }
+                    if (node.Parent is not { } parent)
+                    {
+                        Done(target, node);
+                        return;
+                    }
+                    if (node.Failed) parent.Failed = true;
+                    node = parent;
+                }
+            }
+
+            void Failed(ITargetStore target, Removal node, string relative, Exception e)
+            {
+                node.Failed = true;
+                _errors.Enqueue(new CopyError(target.Display(relative), Code(e), "Deleting Extra", e.Message));
+            }
+
+            void Visit(LazyTarget state, Removal? item, Action<Removal?> add)
+            {
                 ct.ThrowIfCancellationRequested();
+                if (item == null)
+                {
+                    foreach (var x in all) add(new Removal(x, null, x.Entry.Relative));
+                    return;
+                }
+                var target = state.Target;
+                shown?.Removing(target.Display(item.Relative));
+                if (item.Parent == null && !(item.Extra.Entry.IsDirectory && DeletesExtras))
+                {
+                    // A file, or anything moved whole to the versions folder.
+                    item.Failed = !RemoveExtra(target, item.Extra);
+                    if (!item.Failed && !settings.KeepVersions) shown?.FileDeleted();
+                    if (settings.KeepVersions) shown?.Removed();
+                    else Done(target, item);
+                    return;
+                }
+
+                IReadOnlyList<SyncEntry> items;
                 try
                 {
-                    if (settings.KeepVersions)
-                    {
-                        if (!Archive(target, x.Entry.Relative, VersionReason.Deleted, x.Entry.IsDirectory)) continue;
-                    }
-                    else
-                    {
-                        target.Delete(x.Entry.Relative, x.Entry.IsDirectory);
-                        Result.DeletedCount++;
-                        if (Result.Deleted.Count < RunReport.MaxListedItems) Result.Deleted.Add(target.Display(x.Entry.Relative));
-                        log($"*EXTRA {(x.Entry.IsDirectory ? "Dir" : "File")}\t{x.Bytes}\t{target.Display(x.Entry.Relative)}\tdeleted");
-                    }
-                    index?.Remove(x.Entry.Relative, x.Entry.IsDirectory);
+                    items = target.List(item.Relative);
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    items = []; // gone already
                 }
                 catch (Exception e) when (IsIo(e))
                 {
-                    _errors.Enqueue(new CopyError(target.Display(x.Entry.Relative), Code(e), "Deleting Extra", e.Message));
+                    Failed(target, item, item.Relative, e);
+                    items = [];
                 }
+                var root = item.Root;
+                var folders = items.Where(e => e.IsDirectory).ToList();
+                Interlocked.Add(ref item.Pending, folders.Count);
+                foreach (var f in items.Where(e => !e.IsDirectory))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    Interlocked.Increment(ref filesInFolders);
+                    Interlocked.Add(ref root.Bytes, f.Size);
+                    try
+                    {
+                        target.Delete(f.Relative, false);
+                        shown?.FileDeleted();
+                    }
+                    catch (Exception e) when (IsIo(e))
+                    {
+                        Failed(target, item, f.Relative, e);
+                    }
+                }
+                foreach (var d in folders) add(new Removal(item.Extra, item, d.Relative));
+                Finish(target, item);
             }
+
+            try
+            {
+                ParallelWalk.Run<LazyTarget, Removal?>(null, settings.Threads, () => new LazyTarget(openTarget), Visit, ct);
+            }
+            finally
+            {
+                Result.FilesExtra += filesInFolders;
+                Result.DeletedCount += deletedCount;
+                Result.Deleted.AddRange(deleted.Take(RunReport.MaxListedItems - Result.Deleted.Count));
+                shown?.DoneRemoving();
+            }
+        }
+
+        /// <summary>Deletes one extra file, or moves a file or folder to the versions folder.</summary>
+        private bool RemoveExtra(ITargetStore target, SyncExtra x)
+        {
+            try
+            {
+                if (settings.KeepVersions)
+                {
+                    if (!Archive(target, x.Entry.Relative, VersionReason.Deleted, x.Entry.IsDirectory)) return false;
+                }
+                else
+                {
+                    target.Delete(x.Entry.Relative, x.Entry.IsDirectory);
+                }
+                if (settings.KeepVersions) index?.Remove(x.Entry.Relative, x.Entry.IsDirectory);
+                return true;
+            }
+            catch (Exception e) when (IsIo(e))
+            {
+                _errors.Enqueue(new CopyError(target.Display(x.Entry.Relative), Code(e), "Deleting Extra", e.Message));
+                return false;
+            }
+        }
+
+        /// <summary>An extra, or a folder inside an extra folder, being deleted.</summary>
+        private sealed class Removal(SyncExtra extra, Removal? parent, string relative)
+        {
+            public SyncExtra Extra { get; } = extra;
+            public Removal? Parent { get; } = parent;
+            public string Relative { get; } = relative;
+            public Removal Root => Parent?.Root ?? this;
+            /// <summary>Its own listing, then one per subfolder still to delete.</summary>
+            public int Pending = 1;
+            public volatile bool Failed;
+            /// <summary>Root only: what the deleted folder held.</summary>
+            public long Bytes;
+        }
+
+        /// <summary>A thread's own connection, opened when it first gets work.</summary>
+        private sealed class LazyTarget(Func<ITargetStore> open) : IDisposable
+        {
+            private ITargetStore? _target;
+            public ITargetStore Target => _target ??= open();
+            public void Dispose() => _target?.Dispose();
         }
 
         private bool Archive(ITargetStore target, string relative, VersionReason reason, bool isDirectory)
@@ -571,13 +755,27 @@ public static class SyncEngine
         private void EnsureParent(ITargetStore target, string relative)
         {
             var parent = SyncPath.Parent(relative);
-            if (string.IsNullOrEmpty(parent) || !_archiveDirs.TryAdd(parent, true)) return;
-            // Create each level once; CreateDirectory is a no-op on folders that exist.
-            var path = "";
-            foreach (var part in parent.Split('/'))
+            if (string.IsNullOrEmpty(parent)) return;
+            // Create each level once; CreateDirectory is a no-op on folders that exist. A thread moving into
+            // the same folder waits for the one creating it, and one that failed lets the next try again.
+            var created = _archiveDirs.GetOrAdd(parent, p => new Lazy<bool>(() =>
             {
-                path = SyncPath.Join(path, part);
-                target.CreateDirectory(path);
+                var path = "";
+                foreach (var part in p.Split('/'))
+                {
+                    path = SyncPath.Join(path, part);
+                    target.CreateDirectory(path);
+                }
+                return true;
+            }));
+            try
+            {
+                _ = created.Value;
+            }
+            catch
+            {
+                _archiveDirs.TryRemove(new KeyValuePair<string, Lazy<bool>>(parent, created));
+                throw;
             }
         }
 

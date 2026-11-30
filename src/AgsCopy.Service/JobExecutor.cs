@@ -96,6 +96,9 @@ public sealed class RunningJob
     /// </summary>
     public string? Current()
     {
+        // A mirror removing extras logs each one when it is gone: a large folder takes a while.
+        lock (_walks)
+            if (_compares.FirstOrDefault(w => w.Progress.RemovingExtras) is { Progress.ExtraCurrent: { } extra }) return extra;
         lock (_processes)
         {
             foreach (var state in new[] { ProcessState.Copying, ProcessState.Listing, ProcessState.Preparing })
@@ -136,6 +139,8 @@ public sealed class RunningJob
                 {
                     Compare = true, Source = w.Source, Folders = w.Progress.Folders, FilesToCopy = w.Progress.FilesToCopy, BytesToCopy = w.Progress.BytesToCopy,
                     Done = w.Progress.Done, Current = w.Progress.Current,
+                    RemovingExtras = w.Progress.RemovingExtras, ExtrasRemoved = w.Progress.ExtrasRemoved,
+                    Extras = w.Progress.Extras, ExtrasDone = w.Progress.ExtrasDone, ExtraFilesDeleted = w.Progress.ExtraFilesDeleted, ExtraCurrent = w.Progress.ExtraCurrent,
                 })).ToList();
         lock (_processes)
         {

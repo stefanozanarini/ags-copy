@@ -38,10 +38,10 @@ public sealed class StreamingSyncTests : IDisposable
 
     /// <summary>A run as the service makes it: the index loaded, used (or checked in full) and saved.</summary>
     private async Task<SyncResult> Run(CopyJob job, bool extrasFirst = false, Func<ISourceStore>? source = null, DateTime? now = null, bool versions = false,
-        int retries = 0, List<string>? log = null)
+        int retries = 0, List<string>? log = null, SyncWalkProgress? progress = null)
     {
         var index = DestinationIndex.Load(IndexFile) ?? new DestinationIndex();
-        var walk = new SyncWalk { Exclusions = new Exclusions(job), Threads = 4, Index = index, Verify = index.NeedsVerify(now ?? DateTime.UtcNow) };
+        var walk = new SyncWalk { Exclusions = new Exclusions(job), Threads = 4, Index = index, Verify = index.NeedsVerify(now ?? DateTime.UtcNow), Progress = progress ?? new() };
         var result = await SyncEngine.RunAsync(walk, source ?? (() => new LocalSource(Src)), () => new LocalTarget(Dst), new SyncSettings
         {
             Mode = job.Mode, Compress = job.Options.Compress, Threads = 3, Retries = retries, RetryWaitSeconds = 0, ExtrasFirst = extrasFirst, KeepVersions = versions,
@@ -173,6 +173,64 @@ public sealed class StreamingSyncTests : IDisposable
         Assert.Equal(20, r.FilesCopied);
         Assert.Equal(1, r.DeletedCount);
         Assert.False(Directory.Exists(Path.Combine(Dst, "old")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Many_extras_are_removed_on_several_threads(bool extrasFirst)
+    {
+        Write(Src, "keep.txt", "k");
+        for (var i = 0; i < 40; i++) Write(Dst, $"old/f{i}.txt", "x");
+        for (var i = 0; i < 10; i++) Write(Dst, $"gone{i}/a/b.txt", "x");
+        var progress = new SyncWalkProgress();
+        var log = new List<string>();
+        var r = await Run(Job(CopyMode.Mirror), extrasFirst, log: log, progress: progress);
+
+        Assert.Equal(["keep.txt"], Directory.EnumerateFileSystemEntries(Dst).Select(Path.GetFileName));
+        Assert.Equal(11, r.DeletedCount); // the folder old and the ten gone folders
+        Assert.Equal(50, r.FilesExtra);
+        Assert.Equal(11, log.Count(l => l.EndsWith("\tdeleted")));
+        Assert.Equal(11, progress.Extras);
+        Assert.Equal(11, progress.ExtrasDone);
+        Assert.Equal(50, progress.ExtraFilesDeleted);
+        Assert.True(progress is { ExtrasRemoved: true, RemovingExtras: false });
+        Assert.Empty(r.Errors);
+    }
+
+    [Fact]
+    public async Task A_deep_extra_folder_is_deleted_whole_with_its_size()
+    {
+        Write(Src, "keep.txt", "k");
+        for (var a = 0; a < 6; a++)
+            for (var b = 0; b < 5; b++)
+                for (var f = 0; f < 3; f++)
+                    Write(Dst, $"old/a{a}/b{b}/c/f{f}.txt", "12345");
+        File.SetAttributes(Path.Combine(Dst, "old", "a0", "b0", "c", "f0.txt"), FileAttributes.ReadOnly);
+        var log = new List<string>();
+        var progress = new SyncWalkProgress();
+
+        var r = await Run(Job(CopyMode.Mirror), log: log, progress: progress);
+
+        Assert.Empty(r.Errors);
+        Assert.False(Directory.Exists(Path.Combine(Dst, "old")));
+        Assert.Equal(90, r.FilesExtra);
+        Assert.Equal(1, r.DeletedCount);
+        Assert.Equal(90, progress.ExtraFilesDeleted);
+        Assert.Contains(log, l => l.StartsWith("*EXTRA Dir\t450\t") && l.EndsWith("\tdeleted"));
+    }
+
+    [Fact]
+    public async Task Extras_moved_by_several_threads_into_one_versions_folder()
+    {
+        Write(Src, "deep/er/keep.txt", "k");
+        for (var i = 0; i < 60; i++) Write(Dst, $"deep/er/f{i}.txt", "x");
+
+        var r = await Run(Job(CopyMode.Mirror), versions: true);
+
+        Assert.Empty(r.Errors);
+        Assert.Equal(60, r.ArchivedCount);
+        Assert.Equal(60, Directory.EnumerateFiles(Path.Combine(Dst, r.VersionsFolder!.Replace('/', Path.DirectorySeparatorChar), "deep", "er")).Count());
     }
 
     [Fact]

@@ -104,7 +104,10 @@ public partial class ActivityWindow : Window
         WalksList.ItemsSource = a.Walks.Select(w => (w.Compare
                 ? Loc.F(w.Done ? "activity.compare.done" : "activity.compare", w.Source, Fmt.Count(w.Folders), Fmt.Count(w.FilesToCopy), Fmt.Bytes(w.BytesToCopy))
                 : Loc.F(w.Done ? "activity.walk.done" : "activity.walk", w.Source, Fmt.Count(w.Folders), Fmt.Count(w.Links)))
-            + (w is { Done: false, Current: { } at } ? " " + Loc.F("activity.walk.at", at) : "")).ToList();
+            + (w is { Done: false, Current: { } at } ? " " + Loc.F("activity.walk.at", at) : ""))
+            .Concat(a.Walks.Where(w => w.RemovingExtras || w.ExtrasRemoved).Select(w => w.RemovingExtras
+                ? Loc.F("activity.extras", Fmt.Count(w.ExtrasDone), Fmt.Count(w.Extras), Fmt.Count(w.ExtraFilesDeleted)) + (w.ExtraCurrent is { } at ? " " + Loc.F("activity.walk.at", at) : "")
+                : Loc.F("activity.extras.done", Fmt.Count(w.Extras), Fmt.Count(w.ExtraFilesDeleted)))).ToList();
 
         while (_rows.Count < a.Processes.Count) _rows.Add(new ProcessRow());
         for (var i = 0; i < a.Processes.Count; i++) _rows[i].Update(a.Processes[i]);

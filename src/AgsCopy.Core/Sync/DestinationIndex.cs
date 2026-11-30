@@ -75,7 +75,8 @@ public sealed class DestinationIndex
         lock (_gate)
         {
             if (_folders.TryGetValue(SyncPath.Parent(relative) ?? "", out var items)) items.Remove(relative[(relative.LastIndexOf('/') + 1)..]);
-            if (!isDirectory) return;
+            // Folders below it are known only if it is: reading goes from the top down.
+            if (!isDirectory || !_folders.ContainsKey(relative)) return;
             foreach (var key in _folders.Keys.Where(k => k.Equals(relative, StringComparison.OrdinalIgnoreCase) || k.StartsWith(relative + "/", StringComparison.OrdinalIgnoreCase)).ToList())
                 _folders.Remove(key);
         }

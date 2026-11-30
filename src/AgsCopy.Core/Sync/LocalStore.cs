@@ -63,9 +63,19 @@ public sealed class LocalTarget(string root) : LocalSource(root), ITargetStore
 
     public void Delete(string relative, bool isDirectory)
     {
+        // One request per item when nothing is in the way: over a share every extra one is a round trip.
         var path = Full(relative);
         if (isDirectory)
         {
+            try
+            {
+                Directory.Delete(path);
+                return;
+            }
+            catch (IOException) when (Directory.Exists(path))
+            {
+                // Not empty: what is left in it goes too.
+            }
             // Copies keep the read-only attribute, which would stop the delete.
             foreach (var f in new DirectoryInfo(path).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
                 if (f.IsReadOnly) f.IsReadOnly = false;
@@ -73,9 +83,15 @@ public sealed class LocalTarget(string root) : LocalSource(root), ITargetStore
         }
         else
         {
-            var f = new FileInfo(path);
-            if (f.IsReadOnly) f.IsReadOnly = false;
-            f.Delete();
+            try
+            {
+                File.Delete(path);
+            }
+            catch (UnauthorizedAccessException) when (new FileInfo(path) is { Exists: true, IsReadOnly: true } f)
+            {
+                f.IsReadOnly = false;
+                f.Delete();
+            }
         }
     }
 }
