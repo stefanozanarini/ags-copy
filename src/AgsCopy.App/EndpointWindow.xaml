@@ -11,8 +11,9 @@
             <StackPanel>
                 <TextBlock Text="{l:T endpoint.path}" Style="{StaticResource FieldLabel}" />
                 <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="{l:T endpoint.m365}" Click="M365_Click" Margin="6,0,0,0" />
                     <Button DockPanel.Dock="Right" Content="{l:T endpoint.browse}" Click="Browse_Click" Margin="6,0,0,0"
-                            IsEnabled="{Binding IsSftp, Converter={x:Static l:Not.Instance}}" />
+                            IsEnabled="{Binding IsUrl, Converter={x:Static l:Not.Instance}}" />
                     <TextBox Text="{Binding Path, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" />
                 </DockPanel>
                 <TextBlock Text="{l:T endpoint.path.hint}" Style="{StaticResource Hint}" />
@@ -26,8 +27,20 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Always shown, so it is clear where the account goes; usable for \\server\share paths. -->
-                <Border Style="{StaticResource Card}" Background="{StaticResource AccentLight}" BorderBrush="{StaticResource Accent}">
+                <!-- OneDrive or SharePoint: the library and the account of the service's account store. -->
+                <Border Style="{StaticResource Card}" Background="{StaticResource AccentLight}" BorderBrush="{StaticResource Accent}"
+                        Visibility="{Binding IsM365, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="{l:T endpoint.m365.title}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding M365Text}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                        <TextBlock Text="{l:T endpoint.m365.hint}" Style="{StaticResource Hint}" />
+                        <Button Content="{l:T endpoint.m365.change}" Click="M365_Click" HorizontalAlignment="Left" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Always shown (but for Microsoft 365), so it is clear where the account goes; usable for \\server\share paths. -->
+                <Border Style="{StaticResource Card}" Background="{StaticResource AccentLight}" BorderBrush="{StaticResource Accent}"
+                        Visibility="{Binding IsNotM365, Converter={StaticResource BoolToVis}}">
                     <StackPanel>
                         <TextBlock Text="{l:T endpoint.network}" FontWeight="SemiBold" />
                         <TextBlock Text="{l:T endpoint.network.hint}" Style="{StaticResource Hint}" />

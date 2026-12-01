@@ -1,0 +1,108 @@
+<Window x:Class="AgsCopy.App.M365Window"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="clr-namespace:AgsCopy.App"
+        Style="{StaticResource AppWindow}"
+        Title="{l:T m365.title}"
+        Width="720" Height="720" MinWidth="560" MinHeight="480"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="16,10">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="{l:T editor.cancel}" IsCancel="True" />
+                    <Button x:Name="OkButton" Content="OK" Style="{StaticResource PrimaryButton}" Click="Ok_Click" IsDefault="True" MinWidth="80" IsEnabled="False" />
+                </StackPanel>
+                <TextBlock x:Name="Chosen" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Muted}" />
+            </DockPanel>
+        </Border>
+        <Grid Margin="24,18">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <StackPanel>
+                <TextBlock Text="{l:T m365.title}" Style="{StaticResource SectionTitle}" />
+                <TextBlock Text="{l:T m365.hint}" Style="{StaticResource Hint}" />
+
+                <TextBlock Text="{l:T m365.account}" Style="{StaticResource FieldLabel}" />
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="6,0,0,0">
+                        <Button x:Name="SignInAgainButton" Content="{l:T m365.signinagain}" Click="SignInAgain_Click" />
+                        <Button x:Name="RemoveButton" Content="{l:T m365.remove}" Click="Remove_Click" />
+                        <Button Content="{l:T m365.add}" Click="ShowAdd_Click" Margin="0" />
+                    </StackPanel>
+                    <ComboBox x:Name="AccountBox" DisplayMemberPath="Text" SelectionChanged="Account_Changed" />
+                </DockPanel>
+                <TextBlock x:Name="AccountState" Style="{StaticResource Hint}" />
+            </StackPanel>
+
+            <!-- A new account: the customer's app registration, then a person's sign-in or the app's certificate. -->
+            <Border x:Name="AddPanel" Grid.Row="1" Style="{StaticResource Card}" Background="{StaticResource AccentLight}" BorderBrush="{StaticResource Accent}" Visibility="Collapsed">
+                <StackPanel>
+                    <TextBlock Text="{l:T m365.add.title}" FontWeight="SemiBold" />
+                    <TextBlock Text="{l:T m365.add.hint}" Style="{StaticResource Hint}" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Text="{l:T m365.tenant}" Style="{StaticResource FieldLabel}" />
+                            <TextBox x:Name="TenantBox" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="{l:T m365.clientid}" Style="{StaticResource FieldLabel}" />
+                            <TextBox x:Name="ClientBox" FontFamily="Consolas" />
+                        </StackPanel>
+                    </Grid>
+                    <RadioButton x:Name="UserMode" Content="{l:T m365.mode.user}" IsChecked="True" Margin="0,10,0,2" Checked="Mode_Changed" />
+                    <TextBlock Text="{l:T m365.mode.user.hint}" Style="{StaticResource Hint}" Margin="20,0,0,6" />
+                    <RadioButton x:Name="AppMode" Content="{l:T m365.mode.app}" Margin="0,0,0,2" Checked="Mode_Changed" />
+                    <TextBlock Text="{l:T m365.mode.app.hint}" Style="{StaticResource Hint}" Margin="20,0,0,6" />
+                    <StackPanel x:Name="CertPanel" Visibility="Collapsed" Margin="20,0,0,0">
+                        <TextBlock Text="{l:T m365.thumbprint}" Style="{StaticResource FieldLabel}" />
+                        <TextBox x:Name="ThumbprintBox" FontFamily="Consolas" />
+                    </StackPanel>
+                    <CheckBox x:Name="ReadOnlyBox" Content="{l:T m365.readonly}" Margin="0,10,0,2" />
+                    <TextBlock Text="{l:T m365.readonly.hint}" Style="{StaticResource Hint}" Margin="20,0,0,6" />
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <Button x:Name="AddButton" Content="{l:T m365.signin}" Style="{StaticResource PrimaryButton}" Click="Add_Click" />
+                        <Button Content="{l:T editor.cancel}" Click="HideAdd_Click" />
+                        <TextBlock x:Name="AddResult" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="360" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <StackPanel Grid.Row="2">
+                <TextBlock Text="{l:T m365.search}" Style="{StaticResource FieldLabel}" />
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="{l:T m365.search.go}" Click="Search_Click" Margin="6,0,0,0" />
+                    <TextBox x:Name="SearchBox" KeyDown="Search_KeyDown" />
+                </DockPanel>
+                <TextBlock Text="{l:T m365.search.hint}" Style="{StaticResource Hint}" />
+                <TextBlock x:Name="BrowseError" Foreground="{StaticResource Danger}" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
+            </StackPanel>
+
+            <TreeView x:Name="Tree" Grid.Row="3" SelectedItemChanged="Tree_SelectedItemChanged" BorderBrush="{StaticResource Border}">
+                <TreeView.ItemContainerStyle>
+                    <Style TargetType="TreeViewItem">
+                        <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+                        <Setter Property="Padding" Value="2,2" />
+                    </Style>
+                </TreeView.ItemContainerStyle>
+                <TreeView.ItemTemplate>
+                    <HierarchicalDataTemplate DataType="{x:Type l:M365NodeViewModel}" ItemsSource="{Binding Children}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding Glyph}" FontFamily="Segoe MDL2 Assets" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,6,0" />
+                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </HierarchicalDataTemplate>
+                </TreeView.ItemTemplate>
+            </TreeView>
+        </Grid>
+    </DockPanel>
+</Window>

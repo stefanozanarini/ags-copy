@@ -14,7 +14,7 @@ namespace AgsCopy.Service;
 /// into the folder the user picked, which may be neither inside the job's source (read-only, always)
 /// nor inside the backup.
 /// </summary>
-public sealed class RestoreManager(JobStore store, ILogger<RestoreManager> log)
+public sealed class RestoreManager(JobStore store, M365Accounts m365, ILogger<RestoreManager> log)
 {
     private sealed class Operation
     {
@@ -52,6 +52,8 @@ public sealed class RestoreManager(JobStore store, ILogger<RestoreManager> log)
         if (destination < 0 || destination >= job.Destinations.Count) throw new ServiceException(Loc.Tl(lang, "err.restore.unknown"));
         var d = job.Destinations[destination];
         if (d.IsSftp) return new Backup(View(job, Sftp.Open(d, null, lang)), []);
+        // Restoring only reads the backup.
+        if (d.IsM365) return new Backup(View(job, m365.OpenSource(d, lang)), []);
         var leases = JobExecutor.Connect(new CopyJob { Destination = d, Source = new JobEndpoint() }, null, lang);
         return new Backup(View(job, new LocalSource(PathUtil.NormalizeDir(d.Path))), leases);
     }
@@ -166,11 +168,11 @@ public sealed class RestoreManager(JobStore store, ILogger<RestoreManager> log)
     /// <param name="resolve">Maps a DFS path to the share behind it (the same folder may have two names).</param>
     public static string CheckTarget(CopyJob job, string target, string? lang, Func<string, string>? resolve = null)
     {
-        if (PathUtil.IsSftp(target) || !PathUtil.IsAbsolute(target)) throw new ServiceException(Loc.Tl(lang, "err.restore.target"));
+        if (PathUtil.IsUrl(target) || !PathUtil.IsAbsolute(target)) throw new ServiceException(Loc.Tl(lang, "err.restore.target"));
         var t = PathUtil.NormalizeDir(target);
-        foreach (var source in job.Sources.Where(s => !s.IsSftp))
+        foreach (var source in job.Sources.Where(s => !s.IsUrl))
             if (Overlap(t, source.Path, resolve)) throw new ServiceException(Loc.Fl(lang, "err.restore.source", source.Path));
-        foreach (var d in job.Destinations.Where(d => !d.IsSftp))
+        foreach (var d in job.Destinations.Where(d => !d.IsUrl))
             if (Overlap(t, d.Path, resolve)) throw new ServiceException(Loc.Fl(lang, "err.restore.backup", d.Path));
         return t;
     }

@@ -44,6 +44,11 @@ public static class Commands
     public const string JobActivity = "jobs.activity";
     /// <summary>Checks the .gz files of the job's destinations instead of copying (administrators only).</summary>
     public const string VerifyArchive = "jobs.verify";
+    /// <summary>Microsoft 365 accounts of the service: list, add or sign in again, remove, and browse OneDrives and sites.</summary>
+    public const string M365Accounts = "m365.accounts";
+    public const string M365Save = "m365.save";
+    public const string M365Delete = "m365.delete";
+    public const string M365Browse = "m365.browse";
 
     public static bool IsReadOnly(string command) => command is Status or ListJobs or History;
 }

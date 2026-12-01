@@ -29,6 +29,7 @@ public static class JobValidator
                     errors.Add(Loc.Fl(lang, "val.destinations.overlap", destinations[e].Path, dst));
             CheckCredential(destinations[d], T("val.cred.destination"));
             CheckSftp(destinations[d], "destination");
+            CheckM365(destinations[d], "destination");
         }
         var sources = job.Sources;
         for (var i = 0; i < sources.Count; i++)
@@ -50,6 +51,7 @@ public static class JobValidator
                     errors.Add(Loc.Fl(lang, "val.sources.overlap", sources[j].Path, src));
             CheckCredential(sources[i], T("val.cred.source"));
             CheckSftp(sources[i], "source");
+            CheckM365(sources[i], "source");
         }
         if (job.MultiSource) CheckFolders();
 
@@ -59,7 +61,7 @@ public static class JobValidator
         if (o.Threads is < 1 or > CopyOptions.MaxThreads) errors.Add(Loc.Fl(lang, "val.threads", CopyOptions.MaxThreads));
         if (o.Processes is < 1 or > CopyOptions.MaxProcesses) errors.Add(Loc.Fl(lang, "val.processes", CopyOptions.MaxProcesses));
         if (o.Retries < 0 || o.RetryWaitSeconds < 0) errors.Add(T("val.retries"));
-        if ((sources.Any(x => x.IsSftp) || destinations.Any(x => x.IsSftp)) && !string.IsNullOrWhiteSpace(o.ExtraArguments)) errors.Add(T("val.sftpargs"));
+        if ((sources.Any(x => x.IsUrl) || destinations.Any(x => x.IsUrl)) && !string.IsNullOrWhiteSpace(o.ExtraArguments)) errors.Add(T("val.sftpargs"));
         if (RobocopyArgs.SourceWritingSwitches(o.ExtraArguments) is { Count: > 0 } forbidden)
             errors.Add(Loc.Fl(lang, "val.sourcewrite", string.Join(' ', forbidden)));
 
@@ -77,7 +79,8 @@ public static class JobValidator
         void CheckCredential(JobEndpoint e, string message)
         {
             if (e.Credential is not { } c) return;
-            if (!e.IsRemote && c.UserName.Length > 0) errors.Add(message);
+            // Microsoft 365 signs in with an account of the account store, not a user and password.
+            if ((!e.IsRemote || e.IsM365) && c.UserName.Length > 0) errors.Add(message);
             // An SFTP private key needs no password (it may have a passphrase).
             if (c.UserName.Length > 0 && !(e.IsSftp && c.UsesKey)
                 && string.IsNullOrEmpty(c.Password) && !c.HasPassword && string.IsNullOrEmpty(c.ProtectedPassword))
@@ -116,6 +119,11 @@ public static class JobValidator
             if (!e.IsSftp) return;
             if (!e.HasCredential) errors.Add(T("val.sftp.user." + side));
             else if (string.IsNullOrEmpty(e.HostKey)) errors.Add(T("val.hostkey." + side));
+        }
+
+        void CheckM365(JobEndpoint e, string side)
+        {
+            if (e.IsM365 && string.IsNullOrEmpty(e.Account)) errors.Add(T("val.m365.account." + side));
         }
     }
 

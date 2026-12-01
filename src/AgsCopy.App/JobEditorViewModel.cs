@@ -23,6 +23,9 @@ public sealed class EndpointViewModel : ObservableObject
     private bool _hasStoredKey;
     private readonly SftpLocation? _originalServer;
     private string? _folder;
+    private string? _m365Account;
+    private string? _driveName;
+    private string? _driveId;
 
     public EndpointViewModel(JobEndpoint e)
     {
@@ -34,6 +37,9 @@ public sealed class EndpointViewModel : ObservableObject
         _hasStoredKey = e.Credential?.HasPrivateKey == true;
         _hostKey = e.HostKey;
         _originalServer = SftpLocation.TryParse(e.Path);
+        _m365Account = e.Account;
+        _driveName = e.DriveName;
+        _driveId = M365Location.TryParse(e.Path)?.DriveId;
     }
 
     public string Path
@@ -44,6 +50,10 @@ public sealed class EndpointViewModel : ObservableObject
             if (!Set(ref _path, value)) return;
             OnPropertyChanged(nameof(IsNetwork));
             OnPropertyChanged(nameof(IsSftp));
+            OnPropertyChanged(nameof(IsM365));
+            OnPropertyChanged(nameof(IsNotM365));
+            OnPropertyChanged(nameof(IsUrl));
+            OnPropertyChanged(nameof(M365Text));
             OnPropertyChanged(nameof(IsRemote));
             OnPropertyChanged(nameof(IsLocal));
             OnPropertyChanged(nameof(Folder));
@@ -81,20 +91,57 @@ public sealed class EndpointViewModel : ObservableObject
         var c = new EndpointViewModel(ToEndpoint()) { Password = Password, _keyName = _keyName, _hasStoredKey = _hasStoredKey };
         c._privateKey = _privateKey;
         c._folder = _folder;
+        c._m365Account = _m365Account;
+        c._driveName = _driveName;
+        c._driveId = _driveId;
         return c;
     }
 
     /// <summary>The account column of the lists.</summary>
-    public string AccountText => !IsRemote ? Loc.T("endpoint.account.local")
+    public string AccountText => IsM365 ? M365Session.Name(_m365Account) ?? Loc.T("endpoint.m365.noaccount")
+        : !IsRemote ? Loc.T("endpoint.account.local")
         : _userName.Trim().Length == 0 ? Loc.T("endpoint.account.service")
         : _userName.Trim();
 
     /// <summary>The row of the source list.</summary>
-    public string Title => _path.Trim().Length == 0 ? Loc.T("sources.new") : PathUtil.NormalizeDir(_path);
+    public string Title => _path.Trim().Length == 0 ? Loc.T("sources.new") : IsM365 ? M365Label : PathUtil.NormalizeDir(_path);
 
     public bool IsLocal => !IsRemote;
     public bool IsSftp => PathUtil.IsSftp(_path);
+
+    /// <summary>Shares and SFTP: the account goes in user and password. Microsoft 365 has accounts of its own.</summary>
     public bool IsRemote => IsNetwork || IsSftp;
+
+    public bool IsM365 => PathUtil.IsM365(_path);
+    public bool IsNotM365 => !IsM365;
+    public bool IsUrl => PathUtil.IsUrl(_path);
+
+    /// <summary>The library's name, while the path stays in the drive the picker chose.</summary>
+    private string M365Label => M365Location.TryParse(_path) is { } m ? m.Describe(m.DriveId == _driveId ? _driveName : null) : _path;
+
+    public string M365Text => !IsM365 ? ""
+        : Loc.F("endpoint.m365.where", M365Label, M365Session.Name(_m365Account) ?? Loc.T("endpoint.m365.noaccount"));
+
+    /// <summary>A folder chosen in the Microsoft 365 picker.</summary>
+    public void SetM365(string accountId, string driveId, string? driveName, string folderPath)
+    {
+        _m365Account = accountId;
+        _driveId = driveId;
+        _driveName = driveName;
+        Path = new M365Location(driveId, folderPath).ToString();
+        OnPropertyChanged(nameof(M365Text));
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(AccountText));
+    }
+
+    public string? M365Account => _m365Account;
+
+    /// <summary>The account names were read again.</summary>
+    public void AccountsChanged()
+    {
+        OnPropertyChanged(nameof(AccountText));
+        OnPropertyChanged(nameof(M365Text));
+    }
 
     /// <summary>SFTP: fingerprint of the server's key, recorded by the access check and required by runs.</summary>
     public string? HostKey
@@ -213,6 +260,12 @@ public sealed class EndpointViewModel : ObservableObject
     public JobEndpoint ToEndpoint()
     {
         var e = new JobEndpoint { Path = PathUtil.NormalizeDir(_path), HostKey = IsSftp ? _hostKey : null, Folder = Folder };
+        if (IsM365)
+        {
+            e.Account = _m365Account;
+            e.DriveName = M365Location.TryParse(_path)?.DriveId == _driveId ? _driveName : null;
+            return e;
+        }
         if (IsRemote && !string.IsNullOrWhiteSpace(_userName))
         {
             e.Credential = new StoredCredential
@@ -323,6 +376,22 @@ public sealed class JobEditorViewModel : ObservableObject
 
         Steps = ["page.endpoints", "page.options", "page.schedule", "page.summary"];
         _baseline = System.Text.Json.JsonSerializer.Serialize(ToJob(), Json.Options);
+        if (job.Sources.Concat(job.Destinations).Any(e => e.IsM365)) _ = LoadM365NamesAsync();
+    }
+
+    /// <summary>The names of the Microsoft 365 accounts the endpoints use, for the lists and the summary.</summary>
+    private async Task LoadM365NamesAsync()
+    {
+        try
+        {
+            await M365Session.RefreshAsync();
+        }
+        catch (Exception)
+        {
+            return;
+        }
+        foreach (var e in Sources.Concat(Destinations)) e.AccountsChanged();
+        RefreshSummary();
     }
 
     private string _baseline;
@@ -607,7 +676,7 @@ public sealed class JobEditorViewModel : ObservableObject
     {
         var job = ToJob();
         SummaryLines.Clear();
-        foreach (var l in JobDescriber.Describe(job)) SummaryLines.Add(l);
+        foreach (var l in JobDescriber.Describe(job, M365Session.Names)) SummaryLines.Add(l);
         var errors = JobValidator.Validate(job).Where(e => e != Loc.T("val.confirm"));
         Errors = string.Join(Environment.NewLine, errors);
     }

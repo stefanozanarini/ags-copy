@@ -39,6 +39,10 @@ public sealed class UserSettings
 {
     public string Language { get; set; } = "it";
 
+    /// <summary>The app registration last used to add a Microsoft 365 account, offered for the next one.</summary>
+    public string? M365TenantId { get; set; }
+    public string? M365ClientId { get; set; }
+
     public static UserSettings Current { get; private set; } = new();
 
     private static string FilePath => Path.Combine(AppPaths.UserDir, "settings.json");
