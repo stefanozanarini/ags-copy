@@ -2,14 +2,22 @@ namespace AgsCopy.Core;
 
 /// <summary>
 /// Windows path helpers written on strings, so they behave the same when the tests run on Linux.
-/// sftp://host[:port]/path locations keep their forward slashes and are compared as written.
+/// sftp://host[:port]/path and m365://drive/path locations keep their forward slashes and are compared as written.
 /// </summary>
 public static class PathUtil
 {
     public const string SftpScheme = "sftp://";
+    public const string M365Scheme = "m365://";
 
     public static bool IsSftp(string? path) =>
         !string.IsNullOrWhiteSpace(path) && path.Trim().StartsWith(SftpScheme, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A folder of a OneDrive or of a SharePoint document library.</summary>
+    public static bool IsM365(string? path) =>
+        !string.IsNullOrWhiteSpace(path) && path.Trim().StartsWith(M365Scheme, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>SFTP and Microsoft 365 locations: '/' separated, reached only by the copy engine.</summary>
+    public static bool IsUrl(string? path) => IsSftp(path) || IsM365(path);
 
     public static bool IsUnc(string? path) =>
         !string.IsNullOrWhiteSpace(path) && path.Trim().Replace('/', '\\').StartsWith(@"\\", StringComparison.Ordinal);
@@ -41,10 +49,10 @@ public static class PathUtil
     /// </summary>
     public static string NormalizeDir(string path)
     {
-        if (IsSftp(path))
+        if (IsUrl(path))
         {
             var u = path.Trim().Replace('\\', '/');
-            var rootEnd = u.IndexOf('/', SftpScheme.Length);
+            var rootEnd = u.IndexOf('/', u.IndexOf("://", StringComparison.Ordinal) + 3);
             while (u.EndsWith('/') && rootEnd >= 0 && u.Length > rootEnd + 1) u = u[..^1];
             return u;
         }
@@ -57,11 +65,11 @@ public static class PathUtil
     public static string WithSlash(string path)
     {
         var n = NormalizeDir(path);
-        var sep = IsSftp(n) ? '/' : '\\';
+        var sep = IsUrl(n) ? '/' : '\\';
         return n.EndsWith(sep) ? n : n + sep;
     }
 
-    public static string Combine(string root, string name) => IsSftp(root)
+    public static string Combine(string root, string name) => IsUrl(root)
         ? WithSlash(root) + name.Replace('\\', '/').Trim('/')
         : WithSlash(root) + name.Trim('\\');
 
@@ -71,11 +79,12 @@ public static class PathUtil
 
     public static bool Overlaps(string a, string b) => IsUnder(a, b) || IsUnder(b, a);
 
-    /// <summary>Accepts D:\..., \\server\share\..., sftp://host/path; rejects relative paths.</summary>
+    /// <summary>Accepts D:\..., \\server\share\..., sftp://host/path, m365://drive/path; rejects relative paths.</summary>
     public static bool IsAbsolute(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
         if (IsSftp(path)) return SftpLocation.TryParse(path) != null;
+        if (IsM365(path)) return M365Location.TryParse(path) != null;
         var p = path.Trim().Replace('/', '\\');
         if (p.StartsWith(@"\\")) return ShareRoot(p) != null;
         return p.Length >= 3 && char.IsAsciiLetter(p[0]) && p[1] == ':' && p[2] == '\\';
@@ -84,7 +93,7 @@ public static class PathUtil
     /// <summary>Last component of a folder path.</summary>
     public static string LastName(string path)
     {
-        var sep = IsSftp(path) ? '/' : '\\';
+        var sep = IsUrl(path) ? '/' : '\\';
         var n = NormalizeDir(path).TrimEnd(sep);
         var i = n.LastIndexOf(sep);
         return i >= 0 ? n[(i + 1)..] : n;

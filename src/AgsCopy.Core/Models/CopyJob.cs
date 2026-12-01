@@ -71,11 +71,11 @@ public sealed class CopyJob
 
     /// <summary>For lists: the first destination, and how many more there are.</summary>
     [JsonIgnore]
-    public string DestinationSummary => MultiDestination ? $"{Destination.Path} (+{ExtraDestinations.Count})" : Destination.Path;
+    public string DestinationSummary => MultiDestination ? $"{Destination.Label} (+{ExtraDestinations.Count})" : Destination.Label;
 
     /// <summary>For lists: the first source, and how many more there are.</summary>
     [JsonIgnore]
-    public string SourceSummary => MultiSource ? $"{Source.Path} (+{ExtraSources.Count})" : Source.Path;
+    public string SourceSummary => MultiSource ? $"{Source.Label} (+{ExtraSources.Count})" : Source.Label;
 
     /// <summary>Where source <paramref name="index"/> goes in a destination: the destination itself, or its own folder in it.</summary>
     public string DestinationFor(int index, int destination = 0) => MultiSource
@@ -135,15 +135,35 @@ public sealed class JobEndpoint
     /// <summary>For SFTP: the server's host key fingerprint ("SHA256:..."), recorded by the access check.</summary>
     public string? HostKey { get; set; }
 
+    /// <summary>Microsoft 365: the account of the service's account store the folder is read and written with.</summary>
+    public string? Account { get; set; }
+
+    /// <summary>Microsoft 365: the OneDrive or library as the folder picker showed it ("Finance · Documents"), for people.</summary>
+    public string? DriveName { get; set; }
+
     [JsonIgnore]
     public bool IsNetwork => PathUtil.IsUnc(Path);
 
     [JsonIgnore]
     public bool IsSftp => PathUtil.IsSftp(Path);
 
-    /// <summary>Remote endpoints take an account: Windows shares and SFTP servers.</summary>
     [JsonIgnore]
-    public bool IsRemote => IsNetwork || IsSftp;
+    public bool IsM365 => PathUtil.IsM365(Path);
+
+    /// <summary>SFTP and Microsoft 365: reached only by the copy engine, never by robocopy.</summary>
+    [JsonIgnore]
+    public bool IsUrl => IsSftp || IsM365;
+
+    /// <summary>
+    /// Remote endpoints take an account: Windows shares and SFTP servers with their credential,
+    /// Microsoft 365 with an account of the account store.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsRemote => IsNetwork || IsUrl;
+
+    /// <summary>The path for people: a Microsoft 365 folder by its library's name, any other as written.</summary>
+    [JsonIgnore]
+    public string Label => M365Location.TryParse(Path) is { } m ? m.Describe(DriveName) : PathUtil.NormalizeDir(Path);
 
     [JsonIgnore]
     public bool HasCredential => Credential is { UserName.Length: > 0 };

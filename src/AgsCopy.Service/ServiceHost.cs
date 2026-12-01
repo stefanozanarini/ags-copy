@@ -20,6 +20,7 @@ public static class ServiceHost
 
         builder.Services.AddSingleton(_ => ServiceSettings.Load());
         builder.Services.AddSingleton<JobStore>();
+        builder.Services.AddSingleton<M365Accounts>();
         builder.Services.AddSingleton<HistoryStore>();
         builder.Services.AddSingleton<ReportStore>();
         builder.Services.AddSingleton<JobExecutor>();

@@ -163,7 +163,7 @@ public sealed class RunningJob
 }
 
 /// <summary>Runs, previews and checks jobs.</summary>
-public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStore reports, ServiceSettings settings, ILogger<JobExecutor> log) : IHostedService
+public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStore reports, ServiceSettings settings, M365Accounts m365, ILogger<JobExecutor> log) : IHostedService
 {
     private const int MaxExtraEntriesCounted = 200_000;
     private const long MaxLogBytes = 4 * 1024 * 1024;
@@ -533,7 +533,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     {
         var src = PathUtil.NormalizeDir(part.Source.Path);
         var dst = PathUtil.NormalizeDir(part.Destination.Path);
-        if (!part.Source.IsSftp && !Directory.Exists(src)) throw new ServiceException(Loc.Fl(lang, "err.nosource", src));
+        if (!part.Source.IsUrl && !Directory.Exists(src)) throw new ServiceException(Loc.Fl(lang, "err.nosource", src));
         // Through DFS two different names can be the same folder: never copy a source into itself.
         if ((part.Source.IsNetwork || part.Destination.IsNetwork) && PathUtil.Overlaps(DfsClient.Resolve(src), DfsClient.Resolve(dst)))
             throw new ServiceException(Loc.Fl(lang, "err.overlap.dfs", src, dst));
@@ -622,7 +622,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             var threads = part.Options.Threads;
             if (part.Options.AutoTune) threads = AutoTune.Compute(await ResourceProbe.MeasureAsync(ct), true, 1).Threads;
             // Each worker holds its own connection: servers limit sessions, and disks seek.
-            run.Threads = Math.Clamp(threads, 1, part.Source.IsSftp || part.Destination.IsSftp ? 8 : 16);
+            run.Threads = Math.Clamp(threads, 1, part.Source.IsUrl || part.Destination.IsUrl ? 8 : 16);
             run.Walkers = EngineWalkers(part);
             run.Engine = true;
             return run;
@@ -914,15 +914,16 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     }
 
     /// <summary>
-    /// Robocopy reaches neither SFTP servers nor writes .gz files: those jobs go to the copy engine.
+    /// Robocopy reaches neither SFTP servers nor Microsoft 365, nor writes .gz files: those jobs go to the copy engine.
     /// Compression on an NTFS destination stays with robocopy, followed by NTFS compression.
     /// </summary>
     private static bool UsesEngine(CopyJob job, string dst, string? lang, out string? note)
     {
         note = null;
-        if (job.Source.IsSftp || job.Destination.IsSftp)
+        if (job.Source.IsUrl || job.Destination.IsUrl)
         {
-            note = Loc.Fl(lang, job.Options.Compress ? "run.engine.sftp.gz" : "run.engine.sftp");
+            var kind = job.Source.IsM365 || job.Destination.IsM365 ? "m365" : "sftp";
+            note = Loc.Fl(lang, job.Options.Compress ? $"run.engine.{kind}.gz" : $"run.engine.{kind}");
             return true;
         }
         if (!job.Options.Compress || NtfsCompression.Supported(dst)) return false;
@@ -931,20 +932,27 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     }
 
     /// <param name="links">Links below a share source (DFS links, junctions), each read through its own path.</param>
-    private static Func<ISourceStore> SourceOpener(CopyJob job, CopyJob? stored, string src, string? lang, IReadOnlyList<LinkedFolder>? links = null)
+    private Func<ISourceStore> SourceOpener(CopyJob job, CopyJob? stored, string src, string? lang, IReadOnlyList<LinkedFolder>? links = null)
     {
         // Like robocopy without /XJ, the engine then goes through junctions and symbolic links.
         var follow = !job.Options.SkipJunctions;
         return job.Source.IsSftp ? () => Sftp.Open(job.Source, stored?.Source, lang)
+            : job.Source.IsM365 ? () => m365.OpenSource(job.Source, lang)
             : links is { Count: > 0 } ? () => new MountedSource(new LocalSource(src, follow, true), links.ToDictionary(l => l.Relative, l => (ISourceStore)new LocalSource(l.Path, follow, true)))
             : () => new LocalSource(src, follow, true);
     }
 
-    private static Func<ITargetStore> TargetOpener(CopyJob job, CopyJob? stored, string dst, string? lang) =>
-        job.Destination.IsSftp ? () => Sftp.Open(job.Destination, stored?.Destination, lang) : () => new LocalTarget(dst);
+    private Func<ITargetStore> TargetOpener(CopyJob job, CopyJob? stored, string dst, string? lang) =>
+        job.Destination.IsSftp ? () => Sftp.Open(job.Destination, stored?.Destination, lang)
+        : job.Destination.IsM365 ? () => m365.OpenTarget(job.Destination, lang)
+        : () => new LocalTarget(dst);
 
-    /// <summary>Folders the copy engine reads at once: a share answers many at a time, an SFTP server is read one folder after the other.</summary>
-    private static int EngineWalkers(CopyJob job) => job.Source.IsSftp || job.Destination.IsSftp ? 1 : 16;
+    /// <summary>
+    /// Folders the copy engine reads at once: a share answers many at a time, an SFTP server is read one folder
+    /// after the other, Microsoft Graph throttles who asks too much.
+    /// </summary>
+    private static int EngineWalkers(CopyJob job) =>
+        job.Source.IsSftp || job.Destination.IsSftp ? 1 : job.Source.IsM365 || job.Destination.IsM365 ? 4 : 16;
 
     private static string IndexFile(Guid jobId, string dst) =>
         Path.Combine(AppPaths.DataDir, "index", $"{jobId:N}-{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(dst.ToUpperInvariant())))[..16]}.gz");
@@ -1261,7 +1269,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         var result = agg.Result;
         try
         {
-            if (!job.Source.IsSftp && !Directory.Exists(src))
+            if (!job.Source.IsUrl && !Directory.Exists(src))
             {
                 result.Error = Loc.Fl(lang, "err.nosource", src);
                 return result;
@@ -1374,6 +1382,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     public PathListResult ListPath(PathListRequest req, CopyJob? stored, string? lang)
     {
         if (req.Endpoint.IsSftp) return ListSftp(req, stored, lang);
+        if (req.Endpoint.IsM365) return m365.ListPath(req, MaxListed, lang);
         var root = PathUtil.NormalizeDir(req.Endpoint.Path);
         if (!PathUtil.IsAbsolute(root))
             return new PathListResult { Message = Loc.Tl(lang, req.IsDestination ? "val.destination" : "val.source") };
@@ -1489,6 +1498,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     public PathTestResult TestPath(PathTestRequest req, CopyJob? stored, string? lang)
     {
         if (req.Endpoint.IsSftp) return TestSftp(req, stored, lang);
+        if (req.Endpoint.IsM365) return m365.Test(req, lang);
         var path = PathUtil.NormalizeDir(req.Endpoint.Path);
         if (!PathUtil.IsAbsolute(path))
             return new PathTestResult { Message = Loc.Tl(lang, req.IsDestination ? "val.destination" : "val.source") };

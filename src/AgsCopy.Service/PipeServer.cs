@@ -22,6 +22,7 @@ public sealed class PipeServer(
     JobExecutor executor,
     Scheduler scheduler,
     RestoreManager restore,
+    M365Accounts m365,
     ILogger<PipeServer> log) : BackgroundService
 {
     private static readonly string Version =
@@ -225,6 +226,25 @@ public sealed class PipeServer(
 
             case Commands.ReportBundle:
                 return new ReportBundleResponse { Files = reports.Bundle() };
+
+            case Commands.M365Accounts:
+                return m365.List();
+
+            case Commands.M365Save:
+            {
+                var r = P<M365SaveRequest>();
+                return await Task.Run(() => m365.Save(r, lang), ct);
+            }
+
+            case Commands.M365Delete:
+                m365.Delete(P<M365AccountRequest>().Id, store.All(), lang);
+                return null;
+
+            case Commands.M365Browse:
+            {
+                var r = P<M365BrowseRequest>();
+                return await Task.Run(() => m365.Browse(r, lang), ct);
+            }
 
             case Commands.PauseScheduler:
                 scheduler.Paused = P<BoolRequest>().Value;

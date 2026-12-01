@@ -27,6 +27,9 @@ public static class AppPaths
 
     public static string JobsFile => Path.Combine(DataDir, "jobs.json");
     public static string ServiceSettingsFile => Path.Combine(DataDir, "service.json");
+
+    /// <summary>Microsoft 365 accounts, their token caches DPAPI-encrypted.</summary>
+    public static string M365AccountsFile => Path.Combine(DataDir, "m365-accounts.json");
     public static string HistoryDir => Path.Combine(DataDir, "history");
     public static string LogsDir => Path.Combine(DataDir, "logs");
     public static string TempDir => Path.Combine(DataDir, "temp");

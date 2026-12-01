@@ -16,18 +16,21 @@ public sealed record SummaryLine(SummaryLevel Level, string Text);
 /// <summary>Plain-language description of what a job does, shown before it is saved.</summary>
 public static class JobDescriber
 {
-    public static List<SummaryLine> Describe(CopyJob job)
+    /// <param name="accounts">Microsoft 365 accounts by id, to name the one each endpoint uses.</param>
+    public static List<SummaryLine> Describe(CopyJob job, IReadOnlyDictionary<string, string>? accounts = null)
     {
         var lines = new List<SummaryLine>();
         void Add(SummaryLevel l, string key, params object?[] a) => lines.Add(new SummaryLine(l, Loc.F(key, a)));
+        // A Microsoft 365 folder by its library's name rather than by the drive id of its path.
+        string Name(string path, JobEndpoint e) => M365Location.TryParse(path) is { } m ? m.Describe(e.DriveName) : PathUtil.NormalizeDir(path);
 
         var sources = job.Sources;
-        var src = string.Join(", ", sources.Select(x => PathUtil.NormalizeDir(x.Path)));
-        var dst = string.Join(", ", job.Destinations.Select(x => PathUtil.NormalizeDir(x.Path)));
+        var src = string.Join(", ", sources.Select(x => x.Label));
+        var dst = string.Join(", ", job.Destinations.Select(x => x.Label));
         if (job.MultiDestination) Add(SummaryLevel.Info, "sum.dests", job.Destinations.Count, dst);
         for (var d = 0; d < job.Destinations.Count; d++)
         {
-            var dest = PathUtil.NormalizeDir(job.Destinations[d].Path);
+            var dest = job.Destinations[d].Label;
             if (!job.MultiSource)
             {
                 Add(SummaryLevel.Info, "sum.what", src, dest);
@@ -35,10 +38,10 @@ public static class JobDescriber
             }
             Add(SummaryLevel.Info, "sum.what.multi", sources.Count, dest);
             for (var i = 0; i < sources.Count; i++)
-                Add(SummaryLevel.Info, "sum.what.item", PathUtil.NormalizeDir(sources[i].Path), PathUtil.NormalizeDir(job.DestinationFor(i, d)));
+                Add(SummaryLevel.Info, "sum.what.item", sources[i].Label, Name(job.DestinationFor(i, d), job.Destinations[d]));
         }
         // Each mirror and each versions folder stays inside the folder of its source, in each destination.
-        var targetList = job.Pairs.Select(p => PathUtil.NormalizeDir(job.DestinationFor(p.Source, p.Destination))).ToList();
+        var targetList = job.Pairs.Select(p => Name(job.DestinationFor(p.Source, p.Destination), job.Destinations[p.Destination])).ToList();
         var targets = string.Join(", ", targetList);
 
         switch (job.Mode)
@@ -83,9 +86,10 @@ public static class JobDescriber
         foreach (var x in job.Destinations) AddEndpoint(x, "sum.net.destination");
 
         var o = job.Options;
-        var sftp = sources.Any(x => x.IsSftp) || job.Destinations.Any(x => x.IsSftp);
-        if (sftp) Add(SummaryLevel.Warning, "sum.engine.sftp");
-        if (o.Compress) Add(SummaryLevel.Info, job.Destinations.Any(x => x.IsSftp) ? "sum.compress.gz" : "sum.compress", Compression.Suffix);
+        var sftp = sources.Any(x => x.IsUrl) || job.Destinations.Any(x => x.IsUrl);
+        if (sources.Any(x => x.IsM365) || job.Destinations.Any(x => x.IsM365)) Add(SummaryLevel.Warning, "sum.engine.m365");
+        else if (sftp) Add(SummaryLevel.Warning, "sum.engine.sftp");
+        if (o.Compress) Add(SummaryLevel.Info, job.Destinations.Any(x => x.IsUrl) ? "sum.compress.gz" : "sum.compress", Compression.Suffix);
         if (o.ExcludeFiles.Count > 0) Add(SummaryLevel.Info, "sum.xf", string.Join(", ", o.ExcludeFiles));
         if (o.ExcludeOfficeTemp) Add(SummaryLevel.Info, "sum.officetemp");
         if (o.ExcludeDirectories.Count > 0) Add(SummaryLevel.Info, "sum.xd", string.Join(", ", o.ExcludeDirectories));
@@ -103,6 +107,12 @@ public static class JobDescriber
 
         void AddEndpoint(JobEndpoint e, string key)
         {
+            if (e.IsM365)
+            {
+                var account = e.Account != null && accounts?.TryGetValue(e.Account, out var a) == true ? a : "?";
+                Add(SummaryLevel.Info, key.Replace(".net.", ".m365."), e.Label, account);
+                return;
+            }
             if (e.IsSftp)
             {
                 var server = SftpLocation.TryParse(e.Path);

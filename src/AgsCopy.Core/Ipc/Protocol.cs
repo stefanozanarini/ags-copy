@@ -42,6 +42,11 @@ public static class Commands
     public const string ResumeJobs = "jobs.resume";
     /// <summary>What a running job is doing right now: its phase, its processes, the latest lines.</summary>
     public const string JobActivity = "jobs.activity";
+    /// <summary>Microsoft 365 accounts of the service: list, add or sign in again, remove, and browse OneDrives and sites.</summary>
+    public const string M365Accounts = "m365.accounts";
+    public const string M365Save = "m365.save";
+    public const string M365Delete = "m365.delete";
+    public const string M365Browse = "m365.browse";
 
     public static bool IsReadOnly(string command) => command is Status or ListJobs or History;
 }

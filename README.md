@@ -3,8 +3,8 @@
 [![build](https://github.com/stefanozanarini/ags-copy/actions/workflows/build.yml/badge.svg)](https://github.com/stefanozanarini/ags-copy/actions/workflows/build.yml)
 
 Scheduled copies and backups for Windows. Local folders and Windows shares are copied with
-**robocopy**, wherever it can do the job. **SFTP** servers work too, as source or destination,
-through AGS-Copy's own copy engine. The interface is in Italian (default) and English.
+**robocopy**, wherever it can do the job. **SFTP** servers and **OneDrive / SharePoint** document
+libraries work too, as source or destination, through AGS-Copy's own copy engine. The interface is in Italian (default) and English.
 
 - **One window, laid out like Uranium Backup.** The jobs are on the left, as a tree. Each job shows
   its state, the next run and a progress bar, and opens into four pages:
@@ -131,11 +131,50 @@ through AGS-Copy's own copy engine. The interface is in Italian (default) and En
   OpenSSH/PEM private key (its passphrase in the password field), stored encrypted like the
   Windows passwords. *Check access* records the server's host key fingerprint (SHA256); runs
   accept only that key and stop with a clear error if the server presents another one.
+- **OneDrive and SharePoint** sources and destinations, through Microsoft Graph. *Microsoft 365…*
+  in the source or destination window opens a picker: the account, then the user's OneDrive or a
+  site (searched by name, or opened by its address), its document library and a folder. The path
+  is `m365://<drive id>/<folder>`; lists, summaries and reports show the library's name instead.
+  - **App registration.** Each customer registers its own app in its Entra tenant: a public client
+    with the redirect URI `http://localhost` (*Mobile and desktop applications*) and the delegated
+    permissions `Files.ReadWrite.All`, `Sites.ReadWrite.All` and `User.Read` (MSAL adds
+    `offline_access`). None of them needs an administrator by itself, but tenants that block user
+    consent need one to grant it once. Tenant and client ID are entered when adding the account.
+  - **Accounts** are kept by the service in `DataDir\m365-accounts.json` and shared by every job
+    that uses them. *User sign-in (delegated)*: the person signs in in the system browser (MFA and
+    Conditional Access included); the GUI hands MSAL's token cache to the service, which keeps it
+    DPAPI-encrypted for LocalSystem and gets its access tokens silently from then on, saving the
+    refresh token MSAL rotates. The refresh token lasts 90 days from its last use, so a job that
+    runs at least that often never loses it; a password change, *revoke sessions*, a disabled
+    account or a Conditional Access sign-in frequency end it sooner. The account is then marked
+    *sign in again*, its runs fail saying so, and one *Sign in again* in the picker brings back
+    every job that uses it. A dedicated service account is best: the copies then do not depend on
+    a person, and appear as modified by it. *App-only (certificate)*: no user; the app's
+    certificate, with its private key, in `LocalMachine\My`, and application permissions an
+    administrator consented to: `Sites.Selected` for the chosen sites (opened in the picker by
+    their address), or `Sites.ReadWrite.All` / `Files.ReadWrite.All` for every site and user's
+    OneDrive (a user's OneDrive is opened by their email address).
+  - **A source library is only read.** The engine gets it as a `GraphSource`, which can list and
+    download and has no call that writes, over a Graph connection that sends nothing but GET
+    (anything else throws before leaving the PC and stops the run). The same read-only connection
+    serves *Check access* and listings of a source, the picker, and restores (which only read the
+    backup). Only a destination's `GraphStore` writes, and a mirror deletes extras only there.
+  - **Copies.** Folders are read 1000 items a page; files are downloaded from Graph's redirect and
+    written with an upload session in 10 MiB pieces, straight to their name (replacing the old one)
+    with their modified time in the same call: no temporary item in the library, and one version
+    per copy where the library keeps versions (they count against the site's quota). Each file
+    waits in `DataDir\temp` until its upload. Times come from `fileSystemInfo`. Throttling (429,
+    503) waits as long as `Retry-After` says, and gateways and dropped connections back off and
+    retry; the engine reads 4 folders and copies with up to 8 threads at a time. `.gz`
+    compression works as on SFTP. Mirror deletions go to the site's recycle bin. OneNote
+    notebooks are left alone. SharePoint may rewrite Office documents' properties on upload, which
+    changes their size: without compression those documents may be copied again when the
+    destination is read in full.
 - **Compression** (option, per job), of the files worth it: photos, videos, archives, PDFs and
   Office documents, already compressed, are left as they are (`Compression.cs`).
   - NTFS destination (local disk or Windows share): robocopy copies as usual, then the copies
     are compressed with Windows (NTFS) compression. They stay ordinary files.
-  - Any other destination (a NAS without NTFS compression, SFTP): each such file is written as
+  - Any other destination (a NAS without NTFS compression, SFTP, OneDrive/SharePoint): each such file is written as
     `name.gz` while it is copied, so no temporary space is needed on the PC. 7-Zip and Windows 11
     Explorer open them. A name with no room left for `.gz` (255 characters, or 255 UTF-8 bytes on
     a NAS) is copied as it is.
@@ -215,19 +254,20 @@ AGS-Copy.exe --run <job id>   ──┘   JSON lines, one request per connection
 | Project | Content |
 |---|---|
 | `src/AgsCopy.Core` | Job model, robocopy command builder, output parsers, preview, parallel plan, scheduling, DPAPI and network shares, pipe protocol, copy engine (`Sync/`), texts (`Loc.Strings.cs`) |
-| `src/AgsCopy.Service` | Worker service: job store, history, executor, scheduler, pipe server, SFTP (SSH.NET), NTFS compression |
+| `src/AgsCopy.Service` | Worker service: job store, history, executor, scheduler, pipe server, SFTP (SSH.NET), Microsoft 365 accounts (MSAL), NTFS compression |
 | `src/AgsCopy.Watchdog` | Worker service that starts or restarts `AGS-Copy` when it is down or hung |
 | `src/AgsCopy.App` | WPF GUI: job tree and editor, endpoint dialogs, history, restore, tray |
 | `tests/AgsCopy.Core.Tests` | xUnit tests of the Core logic (they also run on Linux) |
 
 ### Points worth knowing
 
-- **Two copy engines.** Robocopy does every Windows-to-Windows job. Jobs with an SFTP endpoint,
+- **Two copy engines.** Robocopy does every Windows-to-Windows job. Jobs with an SFTP or Microsoft 365 endpoint,
   or with compression on a destination without NTFS compression, go to AGS-Copy's own engine
   (`Core/Sync`). Its rules are the same:
   - the source is reached only through `ISourceStore` (list and read);
   - Copy never deletes, and Mirror deletes extras or moves them to the versions folder;
-  - files are written under a temporary name and moved in place;
+  - files are written under a temporary name and moved in place (on Microsoft 365 the store
+    buffers them locally and uploads each straight to its name, see `GraphStore`);
   - files are compared by time (2 s tolerance) and, for plain files, size.
 
   It does not scan both trees before copying: it reads source and destination folder by folder,
@@ -391,4 +431,6 @@ Planned next:
 AGS-Copy is free software, released under the GNU Affero General Public License v3.0
 (AGPL-3.0); see [LICENSE](LICENSE). Copyright © AGS Media.
 
-It uses [SSH.NET](https://github.com/sshnet/SSH.NET) (MIT) for SFTP.
+It uses [SSH.NET](https://github.com/sshnet/SSH.NET) (MIT) for SFTP and the
+[Microsoft Authentication Library](https://github.com/AzureAD/microsoft-authentication-library-for-dotnet) (MIT)
+for Microsoft 365.
