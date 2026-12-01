@@ -165,6 +165,16 @@ public class RobocopyArgsTests
     }
 
     [Fact]
+    public void A_run_request_of_an_older_client_has_no_full_check()
+    {
+        var id = Guid.NewGuid();
+        var json = System.Text.Json.JsonSerializer.Serialize(new AgsCopy.Core.Ipc.IdRequest { Id = id }, Json.Options);
+        var r = System.Text.Json.JsonSerializer.Deserialize<AgsCopy.Core.Ipc.RunRequest>(json, Json.Options)!;
+        Assert.Equal(id, r.Id);
+        Assert.False(r.FullCheck);
+    }
+
+    [Fact]
     public void Jobs_saved_before_exclude_Office_temporary_files()
     {
         var job = System.Text.Json.JsonSerializer.Deserialize<CopyJob>("""{"Name":"old","Options":{"ExcludeFiles":["*.bak"]}}""", Json.Options)!;

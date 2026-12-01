@@ -66,6 +66,14 @@ public sealed class IdRequest
     public Guid Id { get; set; }
 }
 
+/// <summary>Runs a job now; an <see cref="IdRequest"/> of older clients reads as one without the full check.</summary>
+public sealed class RunRequest
+{
+    public Guid Id { get; set; }
+    /// <summary>The copy engine reads the whole destination rather than its saved list of it.</summary>
+    public bool FullCheck { get; set; }
+}
+
 public sealed class BoolRequest
 {
     public bool Value { get; set; }

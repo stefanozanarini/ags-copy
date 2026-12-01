@@ -218,6 +218,7 @@ public partial class MainWindow : Window
                 Ui.Error(this, ex);
             }
         };
+        editor.FullCheckRequested += () => RunSelected(fullCheck: true);
         _editor = editor;
         EditorHost.Content = editor;
         ShowEmptyState();
@@ -330,13 +331,15 @@ public partial class MainWindow : Window
         await CallAsync(Commands.DeleteJob, new IdRequest { Id = row.Id });
     }
 
-    private async void Run_Click(object sender, RoutedEventArgs e)
+    private void Run_Click(object sender, RoutedEventArgs e) => RunSelected(fullCheck: false);
+
+    private async void RunSelected(bool fullCheck)
     {
-        if (Selected is not { } row) return;
+        if (Selected is not { } row || _editor is { IsNew: true } && _editor.JobId == row.Id) return;
         // Otherwise the run would use the job as it was last saved, not as the editor shows it.
         if (_editor is { IsDirty: true, IsNew: false } editor && editor.JobId == row.Id && !await editor.SaveBeforeRunAsync()) return;
         if (row.DeletesFiles && !Ui.Confirm(this, Loc.F("main.confirmrun", row.Name, row.ModeText), danger: true)) return;
-        await CallAsync(Commands.RunJob, new IdRequest { Id = row.Id });
+        await CallAsync(Commands.RunJob, new RunRequest { Id = row.Id, FullCheck = fullCheck });
     }
 
     private async void Stop_Click(object sender, RoutedEventArgs e)

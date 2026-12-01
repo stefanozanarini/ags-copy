@@ -17,6 +17,8 @@ public sealed class RunningJob
 {
     public required RunRecord Record { get; init; }
     public required CancellationTokenSource Cancel { get; init; }
+    /// <summary>The copy engine reads the whole destination, not the list it saved of it.</summary>
+    public bool FullCheck { get; init; }
     public bool ShadowCopyFailed { get; set; }
     public List<ProgressCounter> Counters { get; } = [];
 
@@ -171,12 +173,13 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
 
     public RunningJob? Running(Guid jobId) => _running.TryGetValue(jobId, out var r) ? r : null;
 
-    public bool TryStart(CopyJob job, RunTrigger trigger)
+    public bool TryStart(CopyJob job, RunTrigger trigger, bool fullCheck = false)
     {
         var rj = new RunningJob
         {
             Record = new RunRecord { JobId = job.Id, JobName = job.Name, Trigger = trigger, StartUtc = DateTime.UtcNow },
             Cancel = new CancellationTokenSource(),
+            FullCheck = fullCheck,
         };
         if (!_running.TryAdd(job.Id, rj)) return false;
         _tasks[job.Id] = Task.Run(() => RunAsync(job, rj));
@@ -1002,7 +1005,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             Exclusions = new Exclusions(job),
             Threads = run.Walkers,
             Index = index,
-            Verify = index.NeedsVerify(DateTime.UtcNow),
+            Verify = rj.FullCheck || index.NeedsVerify(DateTime.UtcNow),
         };
         walk.Progress.OnPlanned = bytes =>
         {

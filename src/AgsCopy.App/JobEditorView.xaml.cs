@@ -28,6 +28,9 @@ public partial class JobEditorView : UserControl
     /// <summary>The changes were discarded (a new job: the editor closes).</summary>
     public event Action? Discarded;
 
+    /// <summary>Run now, reading the whole destination.</summary>
+    public event Action? FullCheckRequested;
+
     public JobEditorView(CopyJob job, bool isNew)
     {
         InitializeComponent();
@@ -165,6 +168,8 @@ public partial class JobEditorView : UserControl
     // Mode and options
 
     private void GoToOptions_Click(object sender, RoutedEventArgs e) => VersionsCard.BringIntoView();
+
+    private void FullCheck_Click(object sender, RoutedEventArgs e) => FullCheckRequested?.Invoke();
 
     // Save
 

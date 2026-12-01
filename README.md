@@ -239,7 +239,9 @@ AGS-Copy.exe --run <job id>   ──┘   JSON lines, one request per connection
   compare the source with it. Every 7 days, when there is no index yet, or when the top folder of
   the destination no longer matches the index (emptied, another disk), the run reads the whole
   destination and rebuilds the index. A file deleted from the destination by hand therefore
-  comes back at the next full check, not before.
+  comes back at the next full check, not before. **Run now with a full check** (Mode and
+  options, under compression) runs the job at once reading the whole destination, for when
+  files were deleted, moved or restored there by hand.
 
   A folder that cannot be listed because the connection dropped (a file server stalled by a
   snapshot or restarting, error 64) is tried again like a copy: the job's retries, at once. If it

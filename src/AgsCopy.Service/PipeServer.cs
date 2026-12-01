@@ -164,9 +164,12 @@ public sealed class PipeServer(
             }
 
             case Commands.RunJob:
-                if (!executor.TryStart(Job(P<IdRequest>().Id), RunTrigger.Manual))
+            {
+                var r = P<RunRequest>();
+                if (!executor.TryStart(Job(r.Id), RunTrigger.Manual, r.FullCheck))
                     throw new ServiceException(Loc.Tl(lang, "err.running"));
                 return null;
+            }
 
             case Commands.JobActivity:
                 return executor.Running(P<IdRequest>().Id)?.Snapshot() ?? new JobActivity();
