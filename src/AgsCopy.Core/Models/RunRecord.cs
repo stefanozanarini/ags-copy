@@ -18,6 +18,8 @@ public enum RunTrigger
     Scheduled,
     /// <summary>Run again after a crash of the service cut the previous run short.</summary>
     Resumed,
+    /// <summary>A check of the .gz files in the destination, nothing copied.</summary>
+    Verify,
 }
 
 public sealed class RunRecord

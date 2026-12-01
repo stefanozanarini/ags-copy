@@ -294,7 +294,13 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         try
         {
             rj.SetPhase("activity.phase.connect");
-            leases.AddRange(Connect(job, null, null));
+            leases.AddRange(await ConnectWaitingAsync(job, rj, notes, lang, ct));
+            if (record.Trigger == RunTrigger.Verify)
+            {
+                rj.SetPhase(null);
+                engineResults.Add(await Task.Run(() => CheckArchive(job, rj, Path.Combine(logDir, $"{stamp}-check.part"), parts, notes, lang, ct), ct));
+                return;
+            }
 
             // Every source is prepared and scanned for every destination first, so the progress bar knows
             // the whole run. With several pairs one that fails (a source unreadable, a destination offline)
@@ -1558,6 +1564,123 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     /// Connects the network endpoints that have credentials. <paramref name="stored"/> is the
     /// saved version of a job being edited, whose passwords fill those not retyped.
     /// </summary>
+    /// <summary>
+    /// Reads back the .gz files of every destination of the job and checks them (see <see cref="ArchiveCheck"/>).
+    /// What is damaged is renamed and forgotten by the destination index, so the next run copies it again.
+    /// </summary>
+    private SyncResult CheckArchive(CopyJob job, RunningJob rj, string partFile, List<(string Label, string Command, string File)> parts,
+        List<string> notes, string? lang, CancellationToken ct)
+    {
+        var record = rj.Record;
+        var culture = Loc.CultureOf(lang);
+        var all = new SyncResult();
+        parts.Add(("check", Loc.Fl(lang, "run.check.cmd"), partFile));
+        using var writer = new StreamWriter(partFile, false, new UTF8Encoding(true));
+        long checkedFiles = 0, damaged = 0, notOurs = 0;
+        foreach (var (i, d) in job.Pairs)
+        {
+            ct.ThrowIfCancellationRequested();
+            var part = job.ForSource(i, d);
+            var label = job.PairLabel(i, d);
+            var dst = PathUtil.NormalizeDir(part.Destination.Path);
+            var counter = new ProgressCounter(dst);
+            var activity = rj.AddProcess(label + "check", dst, dst, counter);
+            activity.State = ProcessState.Verifying;
+            activity.StartedUtc = DateTime.UtcNow;
+            void Log(string line)
+            {
+                lock (writer) writer.WriteLine(line);
+                rj.Line(line);
+            }
+
+            ArchiveCheckResult r;
+            try
+            {
+                r = ArchiveCheck.Run(TargetOpener(part, null, dst, lang), EngineWalkers(part), damage => Loc.Tl(lang, "check.damage." + damage), (path, size) =>
+                {
+                    counter.AddFile(size);
+                    lock (activity) activity.Current = path;
+                }, Log, ct);
+            }
+            finally
+            {
+                lock (activity)
+                {
+                    activity.State = ProcessState.Done;
+                    activity.EndedUtc = DateTime.UtcNow;
+                }
+            }
+            lock (activity) activity.Errors = r.Errors.Count;
+            Log($"{label}{r.Checked} .gz checked ({r.Bytes} bytes), {r.Damaged} damaged, {r.NotOurs} not written by AGS-Copy");
+
+            if (r.Renamed.Count > 0)
+            {
+                // Forgotten by the index, they are missing for the next run, which copies them again.
+                var indexFile = IndexFile(job.Id, dst);
+                if (DestinationIndex.Load(indexFile) is { } index)
+                {
+                    foreach (var rel in r.Renamed) index.Remove(rel, false);
+                    index.Save(indexFile);
+                }
+            }
+            checkedFiles += r.Checked;
+            damaged += r.Damaged;
+            notOurs += r.NotOurs;
+            all.Errors.AddRange(r.Errors.Take(ErrorCollector.MaxErrors - all.Errors.Count));
+            notes.Add(label + Loc.Fl(lang, "run.check", Fmt.Count(r.Checked, culture), Fmt.Bytes(r.Bytes, culture), Fmt.Count(r.Damaged, culture)));
+        }
+        if (notOurs > 0) notes.Add(Loc.Fl(lang, "run.check.notours", Fmt.Count(notOurs, culture)));
+        if (damaged > 0) notes.Add(Loc.Fl(lang, "run.check.damaged", ArchiveCheck.DamagedSuffix));
+        if (checkedFiles == 0 && notOurs == 0) notes.Add(Loc.Fl(lang, "run.check.none"));
+        record.ExitCode = damaged > 0 || all.Errors.Count > 0 ? 8 : 0;
+        record.Outcome = damaged > 0 || all.Errors.Count > 0 ? RunOutcome.Warning : RunOutcome.Success;
+        return all;
+    }
+
+    /// <summary>How many times a run tries its network folders, <see cref="ConnectWait"/> apart, before it fails.</summary>
+    internal const int ConnectAttempts = 4;
+    internal static readonly TimeSpan ConnectWait = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// Connects to the job's network folders. A NAS restarting or a VPN down at the time of the run would
+    /// otherwise cost the whole run: a share that does not answer is tried again every few minutes before
+    /// the run goes on, and fails as it did if the share still does not answer.
+    /// </summary>
+    private async Task<List<NetworkShare.Lease>> ConnectWaitingAsync(CopyJob job, RunningJob rj, List<string> notes, string? lang, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            string waitingFor;
+            try
+            {
+                var leases = Connect(job, null, null);
+                var silent = NotAnswering(job);
+                if (silent == null || attempt == ConnectAttempts)
+                {
+                    if (attempt > 1) notes.Add(Loc.Fl(lang, silent == null ? "run.connect.retried" : "run.connect.gaveup", attempt, (int)ConnectWait.TotalMinutes));
+                    return leases;
+                }
+                foreach (var l in leases) l.Dispose();
+                waitingFor = silent;
+            }
+            catch (NetworkShareException e) when (e.NotAnswering && attempt < ConnectAttempts)
+            {
+                waitingFor = e.Message;
+            }
+            log.LogWarning("Job {Name}: {What} does not answer; trying again in {Wait} ({Attempt} of {Attempts})", job.Name, waitingFor, ConnectWait, attempt + 1, ConnectAttempts);
+            rj.SetPhase("activity.phase.connect.wait", waitingFor);
+            await Task.Delay(ConnectWait, ct);
+            rj.SetPhase("activity.phase.connect");
+        }
+    }
+
+    /// <summary>The first network folder of the job whose share cannot be reached (SFTP aside), if any.</summary>
+    private static string? NotAnswering(CopyJob job) =>
+        job.Sources.Concat(job.Destinations)
+            .Where(e => e.IsNetwork && !e.IsSftp)
+            .Select(e => PathUtil.ShareRoot(e.Path))
+            .FirstOrDefault(root => root != null && !Directory.Exists(root));
+
     internal static List<NetworkShare.Lease> Connect(CopyJob job, CopyJob? stored, string? lang)
     {
         var leases = new List<NetworkShare.Lease>();

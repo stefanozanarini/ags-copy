@@ -164,6 +164,41 @@ public class RobocopyArgsTests
         Assert.False(new Exclusions(job).Excludes("~WRL0001.tmp", false));
     }
 
+    [Theory]
+    [InlineData(2, 5, 5, 30)]
+    [InlineData(10, 60, 10, 60)]
+    [InlineData(0, 5, 0, 5)]
+    public void Jobs_saved_before_get_the_new_retry_defaults_unless_changed(int retries, int wait, int expectedRetries, int expectedWait)
+    {
+        var job = System.Text.Json.JsonSerializer.Deserialize<CopyJob>($$$"""{"name":"old","options":{"retries":{{{retries}}},"retryWaitSeconds":{{{wait}}} }}""", Json.Options)!;
+        Assert.Equal(expectedRetries, job.Options.Retries);
+        Assert.Equal(expectedWait, job.Options.RetryWaitSeconds);
+
+        var saved = System.Text.Json.JsonSerializer.Serialize(job, Json.Options);
+        Assert.DoesNotContain("\"retries\"", saved);
+        Assert.Contains("\"fileRetries\"", saved);
+        var again = System.Text.Json.JsonSerializer.Deserialize<CopyJob>(saved, Json.Options)!;
+        Assert.Equal((expectedRetries, expectedWait), (again.Options.Retries, again.Options.RetryWaitSeconds));
+    }
+
+    [Fact]
+    public void New_jobs_wait_for_a_short_network_outage()
+    {
+        var a = RobocopyArgs.Build(Job(CopyMode.Copy), @"C:\a", @"D:\b", RobocopyPass.Full, false, null, false);
+        Assert.Contains("/R:5", a);
+        Assert.Contains("/W:30", a);
+    }
+
+    [Theory]
+    [InlineData(53, true)]
+    [InlineData(67, true)]
+    [InlineData(1231, true)]
+    [InlineData(1326, false)] // wrong password
+    [InlineData(5, false)]
+    [InlineData(1219, false)]
+    public void Only_a_share_that_does_not_answer_is_tried_again(int code, bool again) =>
+        Assert.Equal(again, new AgsCopy.Core.Credentials.NetworkShareException(code, "x").NotAnswering);
+
     [Fact]
     public void A_run_request_of_an_older_client_has_no_full_check()
     {
@@ -177,7 +212,7 @@ public class RobocopyArgsTests
     [Fact]
     public void Jobs_saved_before_exclude_Office_temporary_files()
     {
-        var job = System.Text.Json.JsonSerializer.Deserialize<CopyJob>("""{"Name":"old","Options":{"ExcludeFiles":["*.bak"]}}""", Json.Options)!;
+        var job = System.Text.Json.JsonSerializer.Deserialize<CopyJob>("""{"name":"old","options":{"excludeFiles":["*.bak"]}}""", Json.Options)!;
         Assert.True(job.Options.ExcludeOfficeTemp);
         Assert.True(job.Options.ExcludeNasFolders);
     }

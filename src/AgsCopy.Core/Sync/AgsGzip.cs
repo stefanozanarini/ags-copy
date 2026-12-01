@@ -7,6 +7,18 @@ namespace AgsCopy.Core.Sync;
 /// carrying the comment "AGS-Copy" in the header. A restore decompresses only files with that
 /// mark, so a backup.sql.gz that was already in the source comes back exactly as it was.
 /// </summary>
+public enum GzipDamage
+{
+    None,
+    /// <summary>The compressed data cannot be read, or (as .NET finds it already) does not match the trailer.</summary>
+    Data,
+    /// <summary>The data reads, but differs from what was compressed.</summary>
+    Crc,
+    Size,
+    /// <summary>The file ends before its trailer.</summary>
+    Truncated,
+}
+
 public static class AgsGzip
 {
     public const string Mark = "AGS-Copy";
@@ -31,6 +43,89 @@ public static class AgsGzip
         }
         if ((flags & FlagName) != 0 && ReadZeroTerminated(input, 4096) == null) return false;
         return ReadZeroTerminated(input, 64) == Mark;
+    }
+
+    /// <summary>
+    /// Decompresses the whole file and checks it against the CRC-32 and size its trailer holds, which the
+    /// copy computed on the source while it read it: a file damaged on the way or later on the disk fails.
+    /// </summary>
+    public static GzipDamage Check(Stream input)
+    {
+        var tail = new TailStream(input);
+        var crc = 0xFFFFFFFF;
+        long length = 0;
+        try
+        {
+            using (var gzip = new GZipStream(tail, CompressionMode.Decompress, leaveOpen: true))
+            {
+                var buffer = new byte[1 << 16];
+                int n;
+                while ((n = gzip.Read(buffer)) > 0)
+                {
+                    crc = Crc32.Update(crc, buffer.AsSpan(0, n));
+                    length += n;
+                }
+            }
+            tail.ReadToEnd();
+        }
+        catch (InvalidDataException)
+        {
+            return GzipDamage.Data;
+        }
+        catch (EndOfStreamException)
+        {
+            return GzipDamage.Truncated;
+        }
+        if (tail.Count < 18) return GzipDamage.Truncated;
+        var trailer = tail.Last;
+        if (BitConverter.ToUInt32(trailer, 0) != ~crc) return GzipDamage.Crc;
+        if (BitConverter.ToUInt32(trailer, 4) != (uint)length) return GzipDamage.Size;
+        return GzipDamage.None;
+    }
+
+    /// <summary>Passes a stream through, keeping its last 8 bytes: the gzip trailer.</summary>
+    private sealed class TailStream(Stream inner) : Stream
+    {
+        public byte[] Last { get; } = new byte[8];
+        public long Count { get; private set; }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            var n = inner.Read(buffer);
+            Keep(buffer[..n]);
+            return n;
+        }
+
+        public void ReadToEnd()
+        {
+            var buffer = new byte[4096];
+            while (Read(buffer) > 0) { }
+        }
+
+        private void Keep(ReadOnlySpan<byte> data)
+        {
+            Count += data.Length;
+            if (data.Length >= 8)
+            {
+                data[^8..].CopyTo(Last);
+                return;
+            }
+            // Shift left by what came in, then append it.
+            Last.AsSpan(data.Length).CopyTo(Last);
+            data.CopyTo(Last.AsSpan(8 - data.Length));
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private static string? ReadZeroTerminated(Stream s, int max)

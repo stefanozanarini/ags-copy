@@ -31,6 +31,9 @@ public partial class JobEditorView : UserControl
     /// <summary>Run now, reading the whole destination.</summary>
     public event Action? FullCheckRequested;
 
+    /// <summary>Check the .gz files of the destination instead of copying.</summary>
+    public event Action? CheckArchiveRequested;
+
     public JobEditorView(CopyJob job, bool isNew)
     {
         InitializeComponent();
@@ -170,6 +173,8 @@ public partial class JobEditorView : UserControl
     private void GoToOptions_Click(object sender, RoutedEventArgs e) => VersionsCard.BringIntoView();
 
     private void FullCheck_Click(object sender, RoutedEventArgs e) => FullCheckRequested?.Invoke();
+
+    private void CheckArchive_Click(object sender, RoutedEventArgs e) => CheckArchiveRequested?.Invoke();
 
     // Save
 

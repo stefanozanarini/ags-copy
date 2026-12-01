@@ -199,11 +199,49 @@ public sealed class CopyOptions
     /// <summary>Robocopy processes run side by side, one per top-level folder.</summary>
     public int Processes { get; set; } = 1;
 
-    /// <summary>/R:n</summary>
-    public int Retries { get; set; } = 2;
+    /// <summary>
+    /// /R:n — tries again on a file that failed. With <see cref="RetryWaitSeconds"/>, long enough for a
+    /// network that drops for a minute or two (a NAS restarting, a snapshot): two tries 5 s apart, the
+    /// default before 0.5.13, made thousands of errors of a short outage.
+    /// </summary>
+    [JsonPropertyName("fileRetries")]
+    public int Retries { get; set; } = 5;
 
     /// <summary>/W:n</summary>
-    public int RetryWaitSeconds { get; set; } = 5;
+    [JsonPropertyName("fileRetryWaitSeconds")]
+    public int RetryWaitSeconds { get; set; } = 30;
+
+    // Jobs saved before 0.5.13: values the user changed are kept, the old defaults (2 and 5 s) give way to the new ones.
+    private int? _oldRetries, _oldRetryWait;
+
+    [JsonPropertyName("retries"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? OldRetries
+    {
+        get => null;
+        set
+        {
+            _oldRetries = value;
+            KeepChangedRetries();
+        }
+    }
+
+    [JsonPropertyName("retryWaitSeconds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? OldRetryWaitSeconds
+    {
+        get => null;
+        set
+        {
+            _oldRetryWait = value;
+            KeepChangedRetries();
+        }
+    }
+
+    private void KeepChangedRetries()
+    {
+        if (_oldRetries is not { } r || _oldRetryWait is not { } w || (r, w) == (2, 5)) return;
+        Retries = r;
+        RetryWaitSeconds = w;
+    }
 
     /// <summary>/J — unbuffered I/O, faster for very large files.</summary>
     public bool UnbufferedIO { get; set; }

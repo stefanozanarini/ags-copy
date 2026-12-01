@@ -107,5 +107,11 @@ public static class NetworkShare
 
 public sealed class NetworkShareException(int code, string message) : Exception(message)
 {
+    /// <summary>
+    /// The server or the network does not answer (as opposed to a wrong password or account): a NAS
+    /// restarting, a VPN or a domain controller down. Worth another try in a few minutes.
+    /// </summary>
+    public bool NotAnswering => Code is 51 or 53 or 59 or 64 or 67 or 121 or 1203 or 1222 or 1231 or 1232 or 1236 or 1311;
+
     public int Code { get; } = code;
 }

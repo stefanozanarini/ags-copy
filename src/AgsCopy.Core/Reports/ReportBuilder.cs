@@ -161,7 +161,7 @@ public static class ReportBuilder
         foreach (var j in jobs)
         {
             var last = j.Runs.FirstOrDefault(r => r.Outcome != RunOutcome.Running);
-            var lastOk = j.Runs.FirstOrDefault(r => r.Outcome == RunOutcome.Success);
+            var lastOk = j.Runs.FirstOrDefault(r => r.Outcome == RunOutcome.Success && r.Trigger != RunTrigger.Verify);
             sb.Append("<section class=\"job\"><div class=\"jobhead\"><h2>").Append(H(j.JobName)).Append("</h2>");
             if (last != null) sb.Append(Badge(last.Outcome, lang));
             if (!j.Enabled) sb.Append("<span class=\"badge off\">").Append(H(T("main.disabled"))).Append("</span>");

@@ -171,6 +171,11 @@ public sealed class PipeServer(
                 return null;
             }
 
+            case Commands.VerifyArchive:
+                if (!executor.TryStart(Job(P<IdRequest>().Id), RunTrigger.Verify))
+                    throw new ServiceException(Loc.Tl(lang, "err.running"));
+                return null;
+
             case Commands.JobActivity:
                 return executor.Running(P<IdRequest>().Id)?.Snapshot() ?? new JobActivity();
 

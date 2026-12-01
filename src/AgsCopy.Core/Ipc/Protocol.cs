@@ -42,6 +42,8 @@ public static class Commands
     public const string ResumeJobs = "jobs.resume";
     /// <summary>What a running job is doing right now: its phase, its processes, the latest lines.</summary>
     public const string JobActivity = "jobs.activity";
+    /// <summary>Checks the .gz files of the job's destinations instead of copying (administrators only).</summary>
+    public const string VerifyArchive = "jobs.verify";
 
     public static bool IsReadOnly(string command) => command is Status or ListJobs or History;
 }
@@ -254,6 +256,8 @@ public enum ProcessState
     /// <summary>Moving to the versions or deleting extras, before copying.</summary>
     Preparing,
     Copying,
+    /// <summary>Reading back the .gz files of the destination (archive check).</summary>
+    Verifying,
     Done,
 }
 

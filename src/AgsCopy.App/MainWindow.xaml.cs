@@ -219,6 +219,7 @@ public partial class MainWindow : Window
             }
         };
         editor.FullCheckRequested += () => RunSelected(fullCheck: true);
+        editor.CheckArchiveRequested += CheckArchive;
         _editor = editor;
         EditorHost.Content = editor;
         ShowEmptyState();
@@ -340,6 +341,13 @@ public partial class MainWindow : Window
         if (_editor is { IsDirty: true, IsNew: false } editor && editor.JobId == row.Id && !await editor.SaveBeforeRunAsync()) return;
         if (row.DeletesFiles && !Ui.Confirm(this, Loc.F("main.confirmrun", row.Name, row.ModeText), danger: true)) return;
         await CallAsync(Commands.RunJob, new RunRequest { Id = row.Id, FullCheck = fullCheck });
+    }
+
+    private async void CheckArchive()
+    {
+        if (Selected is not { } row || _editor is { IsNew: true } && _editor.JobId == row.Id) return;
+        if (!Ui.Confirm(this, Loc.F("main.confirmcheck", row.Name))) return;
+        await CallAsync(Commands.VerifyArchive, new IdRequest { Id = row.Id });
     }
 
     private async void Stop_Click(object sender, RoutedEventArgs e)

@@ -253,6 +253,8 @@
                                 <TextBlock Text="{l:T options.compress.existing}" Style="{StaticResource Hint}" Margin="20,2,0,4" />
                                 <TextBlock Text="{l:T options.fullcheck.hint}" Style="{StaticResource Hint}" Margin="0,10,0,4" />
                                 <Button Content="{l:T options.fullcheck}" HorizontalAlignment="Left" Click="FullCheck_Click" />
+                                <TextBlock Text="{l:T options.check.hint}" Style="{StaticResource Hint}" Margin="0,10,0,4" />
+                                <Button Content="{l:T options.check}" HorizontalAlignment="Left" Click="CheckArchive_Click" />
                             </StackPanel>
                         </Border>
 

@@ -527,7 +527,8 @@ public static class SyncEngine
                 }
                 catch (Exception e) when (IsIo(e) && !ct.IsCancellationRequested)
                 {
-                    if (attempt >= settings.Retries)
+                    // A file another program keeps open stays so for longer than the retries wait.
+                    if (attempt >= settings.Retries || IsLocked(e))
                     {
                         _errors.Enqueue(new CopyError(source.Display(c.Source.Relative), Code(e), "Copying File", e.Message));
                         break;
@@ -861,4 +862,7 @@ public static class SyncEngine
         IsIo(e) && e is not (UnauthorizedAccessException or DirectoryNotFoundException or FileNotFoundException or PathTooLongException);
 
     private static int Code(Exception e) => e is UnauthorizedAccessException ? 5 : e.HResult & 0xFFFF;
+
+    /// <summary>Sharing or lock violation: another program has the file open.</summary>
+    private static bool IsLocked(Exception e) => e is IOException && (e.HResult & 0xFFFF) is 32 or 33;
 }

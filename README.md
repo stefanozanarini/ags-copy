@@ -194,6 +194,13 @@ through AGS-Copy's own copy engine. The interface is in Italian (default) and En
   job that brings the service down cannot keep it in a loop; it waits for its schedule or a
   manual run. Robocopy runs inside a Windows job object that ends with the service, so a crash
   never leaves a robocopy copying on its own next to the resumed run.
+- **Network folders that do not answer**: when a share of the job cannot be reached at the start
+  of a run (a NAS restarting, a VPN or a domain controller down), the run tries again every 5
+  minutes, 4 times in all, before it goes on and fails as before; a wrong password or account is
+  not tried again. The history says how many attempts it took. During the copy each file is tried
+  again 5 times, 30 seconds apart (`/R:5 /W:30`), long enough for a share that drops for a minute
+  or two; the copy engine does not wait on a file another program keeps open. Jobs saved before
+  0.5.13 with the old defaults (2 times, 5 seconds) get the new ones; values changed by hand stay.
 - **Updates**: at every start, the configuration window and the tray icon ask GitHub for the
   latest release of `ags-copy-releases`. When it is newer, the window shows a banner and the tray a notification and a
   menu entry. *Update now* downloads the `.msi`, runs it (Windows asks for an administrator) and
@@ -242,6 +249,15 @@ AGS-Copy.exe --run <job id>   ──┘   JSON lines, one request per connection
   comes back at the next full check, not before. **Run now with a full check** (Mode and
   options, under compression) runs the job at once reading the whole destination, for when
   files were deleted, moved or restored there by hand.
+
+  **Check archive** (same place) reads back every .gz file AGS-Copy wrote in the job's
+  destinations, decompresses it and compares it with the CRC-32 and length its gzip trailer
+  recorded when the source was read; the source is not read, the versions folder and .gz files
+  copied as they were from the source are left out. The run shows in the history as *Archive
+  check* and does not count as a backup. A damaged file goes in the report, is renamed with
+  `.damaged` and dropped from the destination index, so the next run copies it again from the
+  source (a mirror then removes the damaged copy, or keeps it as a version). It reads the whole
+  archive: on a NAS it can take hours.
 
   A folder that cannot be listed because the connection dropped (a file server stalled by a
   snapshot or restarting, error 64) is tried again like a copy: the job's retries, at once. If it

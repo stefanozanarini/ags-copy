@@ -82,7 +82,8 @@ public sealed class Scheduler : BackgroundService
     private DateTime? NextFor(CopyJob job, DateTime now) =>
         _next.GetOrAdd(job.Id, _ => ScheduleCalculator.OnStartup(
             job.Schedule,
-            _history.Last(job.Id)?.StartUtc.ToLocalTime(),
+            // An archive check copies nothing: it does not stand for a missed backup.
+            _history.List(job.Id, 20).FirstOrDefault(r => r.Trigger != RunTrigger.Verify)?.StartUtc.ToLocalTime(),
             job.ModifiedUtc.ToLocalTime(),
             now));
 }
