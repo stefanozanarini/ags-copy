@@ -281,6 +281,8 @@ public partial class MainWindow : Window
                      new RestoreWindow(job.Id, job.Name),
                      new HistoryWindow(job.Id, job.Name),
                      new ActivityWindow(job.Id, job.Name),
+                     new AzureVmWindow(null, null),
+                     new VmRestoreWindow(job.Id, job.Name),
                  })
         {
             w.Owner = this;
@@ -369,7 +371,10 @@ public partial class MainWindow : Window
 
     private void Restore_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is { } row) new RestoreWindow(row.Id, row.Name) { Owner = this }.Show();
+        if (Selected is not { } row) return;
+        // A VM backup holds disk images: its files come from a point mounted read-only.
+        if (PathUtil.IsAzureVm(row.Source)) new VmRestoreWindow(row.Id, row.Name) { Owner = this }.Show();
+        else new RestoreWindow(row.Id, row.Name) { Owner = this }.Show();
     }
 
     private async void Report_Click(object sender, RoutedEventArgs e)

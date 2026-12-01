@@ -52,6 +52,8 @@ public sealed class EndpointViewModel : ObservableObject
             OnPropertyChanged(nameof(IsSftp));
             OnPropertyChanged(nameof(IsM365));
             OnPropertyChanged(nameof(IsNotM365));
+            OnPropertyChanged(nameof(IsAzureVm));
+            OnPropertyChanged(nameof(AzureVmText));
             OnPropertyChanged(nameof(IsUrl));
             OnPropertyChanged(nameof(M365Text));
             OnPropertyChanged(nameof(IsRemote));
@@ -98,13 +100,14 @@ public sealed class EndpointViewModel : ObservableObject
     }
 
     /// <summary>The account column of the lists.</summary>
-    public string AccountText => IsM365 ? M365Session.Name(_m365Account) ?? Loc.T("endpoint.m365.noaccount")
+    public string AccountText => IsM365 || IsAzureVm ? M365Session.Name(_m365Account) ?? Loc.T("endpoint.m365.noaccount")
         : !IsRemote ? Loc.T("endpoint.account.local")
         : _userName.Trim().Length == 0 ? Loc.T("endpoint.account.service")
         : _userName.Trim();
 
     /// <summary>The row of the source list.</summary>
-    public string Title => _path.Trim().Length == 0 ? Loc.T("sources.new") : IsM365 ? M365Label : PathUtil.NormalizeDir(_path);
+    public string Title => _path.Trim().Length == 0 ? Loc.T("sources.new") : IsM365 ? M365Label
+        : AzureVmLocation.TryParse(_path) is { } vm ? vm.Describe() : PathUtil.NormalizeDir(_path);
 
     public bool IsLocal => !IsRemote;
     public bool IsSftp => PathUtil.IsSftp(_path);
@@ -113,7 +116,9 @@ public sealed class EndpointViewModel : ObservableObject
     public bool IsRemote => IsNetwork || IsSftp;
 
     public bool IsM365 => PathUtil.IsM365(_path);
-    public bool IsNotM365 => !IsM365;
+    /// <summary>Neither Microsoft 365 nor an Azure VM: the account goes in user and password.</summary>
+    public bool IsNotM365 => !IsM365 && !IsAzureVm;
+    public bool IsAzureVm => PathUtil.IsAzureVm(_path);
     public bool IsUrl => PathUtil.IsUrl(_path);
 
     /// <summary>The library's name, while the path stays in the drive the picker chose.</summary>
@@ -121,6 +126,19 @@ public sealed class EndpointViewModel : ObservableObject
 
     public string M365Text => !IsM365 ? ""
         : Loc.F("endpoint.m365.where", M365Label, M365Session.Name(_m365Account) ?? Loc.T("endpoint.m365.noaccount"));
+
+    public string AzureVmText => AzureVmLocation.TryParse(_path) is not { } vm ? ""
+        : Loc.F("endpoint.azvm.where", vm.Describe(), vm.SubscriptionId, M365Session.Name(_m365Account) ?? Loc.T("endpoint.m365.noaccount"));
+
+    /// <summary>An Azure VM chosen in its window, with the app account that reaches it.</summary>
+    public void SetAzureVm(string accountId, string path)
+    {
+        _m365Account = accountId;
+        Path = path;
+        OnPropertyChanged(nameof(AzureVmText));
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(AccountText));
+    }
 
     /// <summary>A folder chosen in the Microsoft 365 picker.</summary>
     public void SetM365(string accountId, string driveId, string? driveName, string folderPath)
@@ -260,6 +278,12 @@ public sealed class EndpointViewModel : ObservableObject
     public JobEndpoint ToEndpoint()
     {
         var e = new JobEndpoint { Path = PathUtil.NormalizeDir(_path), HostKey = IsSftp ? _hostKey : null, Folder = Folder };
+        if (IsAzureVm)
+        {
+            e.Path = _path.Trim();
+            e.Account = _m365Account;
+            return e;
+        }
         if (IsM365)
         {
             e.Account = _m365Account;

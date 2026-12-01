@@ -30,6 +30,8 @@ public partial class EndpointWindow : Window
             : isNew ? "endpoint.source.new" : "endpoint.source.edit");
         HintText.Text = Loc.T(isDestination ? "destination.hint" : "source.hint");
         FolderPanel.Visibility = showFolder ? Visibility.Visible : Visibility.Collapsed;
+        // An Azure VM is only ever a source: its button shows there alone (bound to the window's Tag).
+        Tag = isDestination ? Visibility.Collapsed : Visibility.Visible;
         // The password box cannot be bound: show what was typed for this endpoint in this session.
         Loaded += (_, _) =>
         {
@@ -60,6 +62,14 @@ public partial class EndpointWindow : Window
         var w = new M365Window(_ep.M365Account, _isDestination) { Owner = this };
         if (w.ShowDialog() != true || w.Choice is not { } c || w.AccountId == null) return;
         _ep.SetM365(w.AccountId, c.DriveId ?? c.Id, c.DriveName, c.Path ?? "");
+    }
+
+    /// <summary>An Azure VM, backed up as disk images, with an app account of the service.</summary>
+    private void AzureVm_Click(object sender, RoutedEventArgs e)
+    {
+        var w = new AzureVmWindow(_ep.M365Account, _ep.IsAzureVm ? _ep.Path : null) { Owner = this };
+        if (w.ShowDialog() != true || w.AccountId == null || w.Path == null) return;
+        _ep.SetAzureVm(w.AccountId, w.Path);
     }
 
     private void Password_Changed(object sender, RoutedEventArgs e)
