@@ -32,7 +32,8 @@ public static class M365Session
     /// Signs in in the system browser (MFA and Conditional Access included) with the customer's app, and
     /// returns what the service needs to keep the access: the account and MSAL's token cache.
     /// </summary>
-    public static async Task<M365SaveRequest> SignInAsync(Window owner, string tenantId, string clientId, string? loginHint, CancellationToken ct)
+    /// <param name="readOnly">An account for job sources: it asks only for the permissions to read.</param>
+    public static async Task<M365SaveRequest> SignInAsync(Window owner, string tenantId, string clientId, bool readOnly, string? loginHint, CancellationToken ct)
     {
         var app = M365.PublicClient(tenantId, clientId);
         byte[]? cache = null;
@@ -40,7 +41,7 @@ public static class M365Session
         {
             if (a.HasStateChanged) cache = a.TokenCache.SerializeMsalV3();
         });
-        var request = app.AcquireTokenInteractive(M365.UserScopes)
+        var request = app.AcquireTokenInteractive(M365.UserScopes(readOnly))
             .WithParentActivityOrWindow(new WindowInteropHelper(owner).Handle)
             .WithUseEmbeddedWebView(false);
         request = string.IsNullOrWhiteSpace(loginHint) ? request.WithPrompt(Prompt.SelectAccount) : request.WithLoginHint(loginHint.Trim());
@@ -52,6 +53,7 @@ public static class M365Session
                 Kind = M365AccessKind.User,
                 TenantId = tenantId.Trim(),
                 ClientId = clientId.Trim(),
+                ReadOnly = readOnly,
                 UserName = result.Account.Username,
                 HomeAccountId = result.Account.HomeAccountId.Identifier,
             },

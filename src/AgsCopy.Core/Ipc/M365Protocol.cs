@@ -26,6 +26,12 @@ public sealed class M365Account
     /// <summary>Application (client) ID of the app registered in that tenant.</summary>
     public string ClientId { get; set; } = "";
 
+    /// <summary>
+    /// Read permissions only (Files.Read.All, Sites.Read.All, or Sites.Selected with read): the account
+    /// can be the source of jobs, never their destination.
+    /// </summary>
+    public bool ReadOnly { get; set; }
+
     /// <summary>User: who signed in (UPN).</summary>
     public string? UserName { get; set; }
 
@@ -45,9 +51,10 @@ public sealed class M365Account
     public DateTime? LastUsedUtc { get; set; }
 
     [JsonIgnore]
-    public string Label => Kind == M365AccessKind.User
+    public string Label => (Kind == M365AccessKind.User
         ? UserName ?? "?"
-        : Loc.F("m365.account.app", TenantId, ClientId.Length > 8 ? ClientId[..8] + "…" : ClientId);
+        : Loc.F("m365.account.app", TenantId, ClientId.Length > 8 ? ClientId[..8] + "…" : ClientId))
+        + (ReadOnly ? " " + Loc.T("m365.account.readonly") : "");
 }
 
 public sealed class M365AccountRequest

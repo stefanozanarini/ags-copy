@@ -57,13 +57,13 @@ public sealed class M365Accounts
     /// Adds an account, or takes the new sign-in of one already there (same tenant, app and person or
     /// certificate), which keeps its id and so its jobs. Checked by getting a token before it is kept.
     /// </summary>
-    public M365Account Save(M365SaveRequest req, string? lang)
+    public M365Account Save(M365SaveRequest req, IEnumerable<CopyJob> jobs, string? lang)
     {
         var a = req.Account;
         a.TenantId = a.TenantId.Trim();
         a.ClientId = a.ClientId.Trim();
         if (a.TenantId.Length == 0 || a.ClientId.Length == 0) throw new ServiceException(Loc.Tl(lang, "err.m365.app"));
-        var account = new M365Account { Kind = a.Kind, TenantId = a.TenantId, ClientId = a.ClientId };
+        var account = new M365Account { Kind = a.Kind, TenantId = a.TenantId, ClientId = a.ClientId, ReadOnly = a.ReadOnly };
         if (a.Kind == M365AccessKind.User)
         {
             if (string.IsNullOrEmpty(req.TokenCache) || string.IsNullOrEmpty(a.HomeAccountId)) throw new ServiceException(Loc.Tl(lang, "err.m365.nocache"));
@@ -86,6 +86,9 @@ public sealed class M365Accounts
                 && (account.Kind == M365AccessKind.User ? x.HomeAccountId == account.HomeAccountId : x.CertificateThumbprint == account.CertificateThumbprint));
             account.Id = same?.Id ?? Guid.NewGuid().ToString("N");
         }
+        // An account its jobs write with cannot become read-only under them.
+        if (account.ReadOnly && WritingJobs(account.Id, jobs) is { Count: > 0 } writers)
+            throw new ServiceException(Loc.Fl(lang, "err.m365.readonly.inuse", string.Join(", ", writers)));
 
         // A token first: an account that cannot get one is not kept.
         var source = TokenSource.For(account, this, lang);
@@ -102,6 +105,31 @@ public sealed class M365Accounts
         _sources[account.Id] = source;
         _log.LogInformation("Microsoft 365 account {Label} ({Kind}) saved", account.Label, account.Kind);
         return Sanitize(account);
+    }
+
+    /// <summary>Jobs with a destination written with this account.</summary>
+    private static List<string> WritingJobs(string id, IEnumerable<CopyJob> jobs) =>
+        jobs.Where(j => j.Destinations.Any(e => e.IsM365 && e.Account == id)).Select(j => j.Name).ToList();
+
+    /// <summary>Problems of a job being saved: a destination with a read-only account, or with none the service has.</summary>
+    public List<string> Check(CopyJob job, string? lang)
+    {
+        var errors = new List<string>();
+        foreach (var e in job.Sources.Concat(job.Destinations).Where(e => e.IsM365))
+        {
+            M365Account a;
+            lock (_lock)
+            {
+                if (_accounts.FirstOrDefault(x => x.Id == e.Account) is not { } found)
+                {
+                    errors.Add(Loc.Fl(lang, "err.m365.noaccount"));
+                    continue;
+                }
+                a = found;
+            }
+            if (a.ReadOnly && job.Destinations.Contains(e)) errors.Add(Loc.Fl(lang, "err.m365.readonly", a.Label));
+        }
+        return errors.Distinct().ToList();
     }
 
     public void Delete(string id, IEnumerable<CopyJob> jobs, string? lang)
@@ -134,10 +162,11 @@ public sealed class M365Accounts
         return new GraphSource(new GraphDrive(Api(endpoint.Account, lang), location.DriveId), location, endpoint.Label);
     }
 
-    /// <summary>A destination of the copy engine: the only store that writes.</summary>
+    /// <summary>A destination of the copy engine: the only store that writes. Never with a read-only account.</summary>
     public GraphStore OpenTarget(JobEndpoint endpoint, string? lang)
     {
         var location = M365Location.TryParse(endpoint.Path) ?? throw new ServiceException(Loc.Tl(lang, "val.m365"));
+        if (Find(endpoint.Account, lang) is { ReadOnly: true } a) throw new ServiceException(Loc.Fl(lang, "err.m365.readonly", a.Label));
         var api = Api(endpoint.Account, lang, readOnly: false);
         return new GraphStore(new GraphDrive(api, location.DriveId), location, endpoint.Label, AppPaths.TempDir);
     }
@@ -324,7 +353,7 @@ public sealed class M365Accounts
             try
             {
                 if (user == null) throw new MsalUiRequiredException(MsalError.NoAccountForLoginHint, "No account in the token cache");
-                return (await _app.AcquireTokenSilent(M365.UserScopes, user).ExecuteAsync(ct)).AccessToken;
+                return (await _app.AcquireTokenSilent(M365.UserScopes(_account.ReadOnly), user).ExecuteAsync(ct)).AccessToken;
             }
             catch (MsalUiRequiredException e)
             {

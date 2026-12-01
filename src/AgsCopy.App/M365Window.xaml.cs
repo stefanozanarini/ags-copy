@@ -95,9 +95,13 @@ public partial class M365Window : Window
     public string? AccountId { get; private set; }
     public M365Node? Choice { get; private set; }
 
-    public M365Window(string? accountId)
+    private readonly bool _isDestination;
+
+    /// <param name="isDestination">A destination cannot use a read-only account.</param>
+    public M365Window(string? accountId, bool isDestination)
     {
         InitializeComponent();
+        _isDestination = isDestination;
         TenantBox.Text = UserSettings.Current.M365TenantId ?? "";
         ClientBox.Text = UserSettings.Current.M365ClientId ?? "";
         Loaded += async (_, _) => await LoadAccountsAsync(accountId);
@@ -237,6 +241,11 @@ public partial class M365Window : Window
     private void Ok_Click(object sender, RoutedEventArgs e)
     {
         if (Choice == null || Account == null) return;
+        if (_isDestination && Account.ReadOnly)
+        {
+            Ui.Error(this, Loc.F("err.m365.readonly", Account.Label));
+            return;
+        }
         AccountId = Account.Id;
         DialogResult = true;
     }
@@ -267,18 +276,18 @@ public partial class M365Window : Window
         if (AppMode.IsChecked == true)
             await SaveAsync(new M365SaveRequest
             {
-                Account = new M365Account { Kind = M365AccessKind.App, TenantId = tenant, ClientId = client, CertificateThumbprint = ThumbprintBox.Text },
+                Account = new M365Account { Kind = M365AccessKind.App, TenantId = tenant, ClientId = client, CertificateThumbprint = ThumbprintBox.Text, ReadOnly = ReadOnlyBox.IsChecked == true },
             }, AddButton);
         else
-            await SignInAsync(tenant, client, null, AddButton);
+            await SignInAsync(tenant, client, ReadOnlyBox.IsChecked == true, null, AddButton);
     }
 
     private async void SignInAgain_Click(object sender, RoutedEventArgs e)
     {
-        if (Account is { Kind: M365AccessKind.User } a) await SignInAsync(a.TenantId, a.ClientId, a.UserName, (Button)sender);
+        if (Account is { Kind: M365AccessKind.User } a) await SignInAsync(a.TenantId, a.ClientId, a.ReadOnly, a.UserName, (Button)sender);
     }
 
-    private async Task SignInAsync(string tenant, string client, string? loginHint, Button button)
+    private async Task SignInAsync(string tenant, string client, bool readOnly, string? loginHint, Button button)
     {
         AddResult.Text = AccountState.Text = Loc.T("m365.signingin");
         _signIn?.Cancel();
@@ -287,7 +296,7 @@ public partial class M365Window : Window
         button.IsEnabled = false;
         try
         {
-            request = await M365Session.SignInAsync(this, tenant, client, loginHint, _signIn.Token);
+            request = await M365Session.SignInAsync(this, tenant, client, readOnly, loginHint, _signIn.Token);
         }
         catch (Exception ex) when (ex is MsalException or OperationCanceledException or ArgumentException)
         {

@@ -54,6 +54,11 @@
                        Type="string" Value="&quot;[INSTALLFOLDER]AGS-Copy.exe&quot; --tray" />
       </Component>
 
+      <!-- Creates the Microsoft 365 app registration in a customer's tenant (run by its administrator). -->
+      <Component Id="M365Script">
+        <File Id="RegisterM365App" Source="$(sys.SOURCEFILEDIR)register-m365-app.ps1" KeyPath="yes" />
+      </Component>
+
       <!-- Everything else dotnet publish produced: runtime, libraries, resources. -->
       <Files Include="!(bindpath.pub)\**">
         <Exclude Files="!(bindpath.pub)\AgsCopy.Service.exe" />

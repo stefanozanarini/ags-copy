@@ -144,6 +144,7 @@ public sealed class PipeServer(
             {
                 var job = P<CopyJob>();
                 var errors = JobValidator.Validate(job, lang);
+                errors.AddRange(m365.Check(job, lang));
                 if (errors.Count > 0) throw new ServiceException(string.Join(Environment.NewLine, errors));
                 return JobStore.Sanitize(store.Save(job, lang));
             }
@@ -233,7 +234,7 @@ public sealed class PipeServer(
             case Commands.M365Save:
             {
                 var r = P<M365SaveRequest>();
-                return await Task.Run(() => m365.Save(r, lang), ct);
+                return await Task.Run(() => m365.Save(r, store.All(), lang), ct);
             }
 
             case Commands.M365Delete:

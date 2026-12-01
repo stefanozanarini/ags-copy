@@ -511,6 +511,15 @@ public sealed class M365PathTests
     }
 
     [Fact]
+    public void A_read_only_account_asks_for_nothing_that_writes()
+    {
+        Assert.DoesNotContain(M365.UserScopes(readOnly: true), s => s.Contains("Write"));
+        Assert.Contains("https://graph.microsoft.com/Files.Read.All", M365.UserScopes(readOnly: true));
+        Assert.Contains("https://graph.microsoft.com/Files.ReadWrite.All", M365.UserScopes(readOnly: false));
+        Assert.EndsWith(Loc.T("m365.account.readonly"), new M365Account { UserName = "a@b.c", ReadOnly = true }.Label);
+    }
+
+    [Fact]
     public void Library_folders_behave_like_other_paths()
     {
         Assert.True(PathUtil.IsAbsolute("m365://d/Backup"));

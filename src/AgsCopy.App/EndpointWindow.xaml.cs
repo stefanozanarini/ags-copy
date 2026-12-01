@@ -57,7 +57,7 @@ public partial class EndpointWindow : Window
     /// <summary>A OneDrive or SharePoint folder, chosen with an account of the service (added there if needed).</summary>
     private void M365_Click(object sender, RoutedEventArgs e)
     {
-        var w = new M365Window(_ep.M365Account) { Owner = this };
+        var w = new M365Window(_ep.M365Account, _isDestination) { Owner = this };
         if (w.ShowDialog() != true || w.Choice is not { } c || w.AccountId == null) return;
         _ep.SetM365(w.AccountId, c.DriveId ?? c.Id, c.DriveName, c.Path ?? "");
     }

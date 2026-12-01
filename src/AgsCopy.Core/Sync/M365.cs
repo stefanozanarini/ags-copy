@@ -13,13 +13,23 @@ public static class M365
 {
     public const string RedirectUri = "http://localhost";
 
-    /// <summary>Delegated: read and write the person's OneDrive and the sites they can reach. MSAL adds offline_access.</summary>
-    public static readonly string[] UserScopes =
-    [
-        "https://graph.microsoft.com/Files.ReadWrite.All",
-        "https://graph.microsoft.com/Sites.ReadWrite.All",
-        "https://graph.microsoft.com/User.Read",
-    ];
+    /// <summary>
+    /// Delegated: read and write the person's OneDrive and the sites they can reach; a read-only account
+    /// (job sources only) asks for reading alone. MSAL adds offline_access.
+    /// </summary>
+    public static string[] UserScopes(bool readOnly) => readOnly
+        ?
+        [
+            "https://graph.microsoft.com/Files.Read.All",
+            "https://graph.microsoft.com/Sites.Read.All",
+            "https://graph.microsoft.com/User.Read",
+        ]
+        :
+        [
+            "https://graph.microsoft.com/Files.ReadWrite.All",
+            "https://graph.microsoft.com/Sites.ReadWrite.All",
+            "https://graph.microsoft.com/User.Read",
+        ];
 
     /// <summary>App-only: the application permissions granted to the app (Sites.Selected, Sites/Files.ReadWrite.All).</summary>
     public static readonly string[] AppScopes = ["https://graph.microsoft.com/.default"];

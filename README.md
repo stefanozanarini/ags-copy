@@ -140,6 +140,16 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
     permissions `Files.ReadWrite.All`, `Sites.ReadWrite.All` and `User.Read` (MSAL adds
     `offline_access`). None of them needs an administrator by itself, but tenants that block user
     consent need one to grant it once. Tenant and client ID are entered when adding the account.
+    `register-m365-app.ps1` (next to `install.ps1`, and installed by the MSI) does all of it with a
+    tenant administrator's sign-in (module `Microsoft.Graph.Authentication`): it creates or updates
+    the app, grants the admin consent and prints tenant and client ID. With `-AppOnly` it also
+    creates the certificate in `LocalMachine\My` (run it, elevated, on the AGS-Copy PC) and grants
+    `Sites.Selected` with write access to `-Sites` and read access to `-ReadSites`, or every site
+    with `-AllSites`. With `-ReadOnly` the app gets read permissions only (`Files.Read.All`,
+    `Sites.Read.All`, read on the chosen sites) and a second run takes away the write ones.
+  - **Read-only accounts**, for sources: ticked when adding the account, they ask only for read
+    permissions, and neither the editor nor the service lets a destination use them. Together with
+    an app registered `-ReadOnly`, Microsoft 365 itself refuses any change.
   - **Accounts** are kept by the service in `DataDir\m365-accounts.json` and shared by every job
     that uses them. *User sign-in (delegated)*: the person signs in in the system browser (MFA and
     Conditional Access included); the GUI hands MSAL's token cache to the service, which keeps it
