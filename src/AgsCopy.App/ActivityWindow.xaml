@@ -43,6 +43,7 @@
                     <DataGridTextColumn Header="{l:T activity.col.files}" Binding="{Binding Files}" Width="80" />
                     <DataGridTextColumn Header="{l:T activity.col.bytes}" Binding="{Binding Bytes}" Width="85" />
                     <DataGridTextColumn Header="{l:T activity.col.errors}" Binding="{Binding Errors}" Width="60" />
+                    <DataGridTextColumn Header="{l:T activity.col.threads}" Binding="{Binding Threads}" Width="60" />
                     <DataGridTextColumn Header="{l:T activity.col.time}" Binding="{Binding Time}" Width="70" />
                     <DataGridTextColumn Header="{l:T activity.col.current}" Binding="{Binding Current}" Width="*" FontFamily="Consolas" />
                 </DataGrid.Columns>

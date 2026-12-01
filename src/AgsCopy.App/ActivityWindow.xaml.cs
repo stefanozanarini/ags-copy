@@ -26,6 +26,7 @@ public sealed class ProcessRow : INotifyPropertyChanged
     public string Files => Fmt.Count(_p.Files);
     public string Bytes => Fmt.Bytes(_p.Bytes);
     public string Errors => _p.Errors == 0 ? "" : Fmt.Count(_p.Errors);
+    public string Threads => _p.Threads == 0 ? "" : _p.Threads.ToString();
     public string Time => _p.StartedUtc is { } start ? Fmt.Duration((_p.EndedUtc ?? DateTime.UtcNow) - start) : "";
     public string Current => _p.State switch
     {
@@ -99,6 +100,10 @@ public partial class ActivityWindow : Window
         Summary.Text = a.TotalsKnown && (a.TotalBytes > 0 || a.TotalFiles > 0)
             ? Loc.F("activity.summary.total", Fmt.Bytes(a.Bytes), Fmt.Bytes(a.TotalBytes), Fmt.Count(a.Files), Fmt.Count(a.TotalFiles), Fmt.Duration(elapsed))
             : Loc.F("activity.summary", Fmt.Bytes(a.Bytes), Fmt.Count(a.Files), Fmt.Duration(elapsed));
+        // Threads of the processes at work now; those waiting or done hold none.
+        var working = a.Processes.Where(p => p.State is not (ProcessState.Waiting or ProcessState.Done)).ToList();
+        if (working.Count > 0)
+            Summary.Text += Loc.F("activity.summary.threads", working.Sum(p => p.Threads), working.Count);
         PhaseText.Text = a.Phase == null ? "" : Loc.F(a.Phase, a.PhaseDetail ?? "");
         CurrentText.Text = a.Current == null ? "" : Loc.F("activity.current", a.Current);
         WalksList.ItemsSource = a.Walks.Select(w => (w.Compare

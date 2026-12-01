@@ -816,6 +816,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             parts.Add((run.Label + tasks[i].Task.Label, "", Path.Combine(logDir, $"{stamp}-{run.Index:00}-{first + i:0000}.part")));
             counters[i] = new ProgressCounter(tasks[i].ConsoleSource);
             activities[i] = rj.AddProcess(run.Label + tasks[i].Task.Label, tasks[i].Task.Source, tasks[i].Task.Destination, counters[i]);
+            activities[i].Threads = Math.Clamp(tasks[i].Segment.Job.Options.Threads, 1, CopyOptions.MaxThreads);
         }
 
         // Each process copies as soon as its own part is ready: with versions (or extras deleted first) it
@@ -991,6 +992,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         lock (rj.Counters) rj.Counters.Add(counter);
         parts.Add((run.Label + "engine", Loc.Fl(lang, "run.engine.cmd", run.Threads, job.Options.Compress ? Compression.Suffix : "-"), partFile));
         var activity = rj.AddProcess(run.Label + "engine", run.Src, run.Dst, counter);
+        activity.Threads = run.Threads;
         activity.State = ProcessState.Copying;
         activity.StartedUtc = DateTime.UtcNow;
         await using var writer = new StreamWriter(partFile, false, new UTF8Encoding(true));
@@ -1595,6 +1597,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             var dst = PathUtil.NormalizeDir(part.Destination.Path);
             var counter = new ProgressCounter(dst);
             var activity = rj.AddProcess(label + "check", dst, dst, counter);
+            activity.Threads = EngineWalkers(part);
             activity.State = ProcessState.Verifying;
             activity.StartedUtc = DateTime.UtcNow;
             void Log(string line)

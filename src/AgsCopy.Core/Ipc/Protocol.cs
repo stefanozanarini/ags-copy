@@ -278,6 +278,8 @@ public sealed class ProcessActivity
     public long Files { get; set; }
     public long Bytes { get; set; }
     public long Errors { get; set; }
+    /// <summary>Threads it copies with: robocopy's /MT, or the copy engine's workers.</summary>
+    public int Threads { get; set; }
     public DateTime? StartedUtc { get; set; }
     public DateTime? EndedUtc { get; set; }
     public int? ExitCode { get; set; }
