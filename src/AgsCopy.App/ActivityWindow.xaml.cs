@@ -103,7 +103,7 @@ public partial class ActivityWindow : Window
         // Threads of the processes at work now; those waiting or done hold none.
         var working = a.Processes.Where(p => p.State is not (ProcessState.Waiting or ProcessState.Done)).ToList();
         if (working.Count > 0)
-            Summary.Text += Loc.F("activity.summary.threads", working.Sum(p => p.Threads), working.Count);
+            Summary.Text += Loc.F(working.Count == 1 ? "activity.summary.threads.one" : "activity.summary.threads", working.Sum(p => p.Threads), working.Count);
         PhaseText.Text = a.Phase == null ? "" : Loc.F(a.Phase, a.PhaseDetail ?? "");
         CurrentText.Text = a.Current == null ? "" : Loc.F("activity.current", a.Current);
         WalksList.ItemsSource = a.Walks.Select(w => (w.Compare

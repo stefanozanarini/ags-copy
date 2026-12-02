@@ -154,6 +154,7 @@ public sealed class RunningJob
                     {
                         Label = p.Label, Source = p.Source, Destination = p.Destination, State = p.State, Current = p.Current,
                         Files = c.Files, Bytes = c.Bytes, Errors = p.Errors, StartedUtc = p.StartedUtc, EndedUtc = p.EndedUtc, ExitCode = p.ExitCode,
+                        Threads = p.Threads,
                     });
                 }
             }
