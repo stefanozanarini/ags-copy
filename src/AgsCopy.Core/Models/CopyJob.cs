@@ -351,18 +351,21 @@ public sealed class CopyOptions
     public List<string> ExcludeDirectories { get; set; } = [];
 
     /// <summary>
-    /// The folders a NAS makes for itself are left out on both sides: a mirror to a NAS would delete them
-    /// at every run, and the NAS make them again. On by default, jobs saved before included.
+    /// The folders a NAS or Windows makes for itself are left out on both sides: a mirror to a NAS would
+    /// delete them at every run, and the NAS make them again; the account copying may not even read the
+    /// Windows ones. On by default, jobs saved before included.
     /// </summary>
     public bool ExcludeNasFolders { get; set; } = true;
 
     /// <summary>
     /// Synology: @eaDir (thumbnails, extended attributes), #recycle, #snapshot, .SynologyWorkingDirectory
-    /// (Synology Drive). QNAP: @Recycle, @Recently-Snapshot, .@__thumb.
+    /// (Synology Drive). QNAP: @Recycle, @Recently-Snapshot, .@__thumb. Windows, at the root of each
+    /// volume (also inside a share or DFS link that starts there): System Volume Information, $RECYCLE.BIN.
     /// </summary>
-    public static readonly IReadOnlyList<string> NasFolders = ["@eaDir", "#recycle", "#snapshot", ".SynologyWorkingDirectory", "@Recycle", "@Recently-Snapshot", ".@__thumb"];
+    public static readonly IReadOnlyList<string> NasFolders =
+        ["@eaDir", "#recycle", "#snapshot", ".SynologyWorkingDirectory", "@Recycle", "@Recently-Snapshot", ".@__thumb", "System Volume Information", "$RECYCLE.BIN"];
 
-    /// <summary>The folders left out: the job's own and, when on, those of a NAS.</summary>
+    /// <summary>The folders left out: the job's own and, when on, those of a NAS and of Windows.</summary>
     [JsonIgnore]
     public IEnumerable<string> DirectoriesExcluded => ExcludeNasFolders ? ExcludeDirectories.Concat(NasFolders.Where(p => !ExcludeDirectories.Contains(p, StringComparer.OrdinalIgnoreCase))) : ExcludeDirectories;
 

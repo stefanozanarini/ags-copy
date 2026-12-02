@@ -90,12 +90,15 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
   keeps open while it shows them). They are open or gone while the copy runs and only brought warnings. Excel's
   own temporary files have no extension and cannot be told apart. Copies of them already in a
   mirror's destination stay: robocopy does not purge what it excludes.
-- **NAS system folders** are excluded by default in every job, those saved before included
-  (option next to the folders to exclude): `@eaDir`, `#recycle`, `#snapshot` and
+- **NAS and Windows system folders** are excluded by default in every job, those saved before
+  included (option next to the folders to exclude): `@eaDir`, `#recycle`, `#snapshot` and
   `.SynologyWorkingDirectory` (Synology), `@Recycle`, `@Recently-Snapshot` and `.@__thumb`
-  (QNAP). A NAS makes them for itself (thumbnails, extended attributes, recycle bin, snapshots):
-  a mirror to a NAS would delete them at every run and the NAS make them again. Excluded on both
-  sides, they are neither copied nor deleted.
+  (QNAP), `System Volume Information` and `$RECYCLE.BIN` (Windows). A NAS makes them for itself
+  (thumbnails, extended attributes, recycle bin, snapshots): a mirror to a NAS would delete them
+  at every run and the NAS make them again. The Windows ones sit at the root of each volume, so
+  also in a share or DFS link that starts there, and only the system may read them: copying
+  them brought only "access denied" errors. Excluded on both sides, they are neither copied nor
+  deleted.
 - **File versions** (optional, per job): before each copy, destination files that robocopy
   would overwrite or (in Mirror) delete are moved to
   `Destination\_AGS-Copy-Versions\<yyyy-MM-dd_HHmmss>\`, keeping their relative path.
@@ -298,7 +301,12 @@ AGS-Copy.exe --run <job id>   ──┘   JSON lines, one request per connection
   destination and rebuilds the index. A file deleted from the destination by hand therefore
   comes back at the next full check, not before. **Run now with a full check** (Mode and
   options, under compression) runs the job at once reading the whole destination, for when
-  files were deleted, moved or restored there by hand.
+  files were deleted, moved or restored there by hand. A folder the index has but the
+  destination no longer (a run stopped before it saved the index, a folder deleted by hand) is
+  no error: a file copied into it makes it again, an extra already gone counts as deleted, and
+  the next run reads the whole destination. A file moved or deleted from the source while the
+  run copies it is reported once, not retried. A report lists the first 5,000 errors and counts
+  them all; the run's log has every one.
 
   **Check archive** (same place) reads back every .gz file AGS-Copy wrote in the job's
   destinations, decompresses it and compares it with the CRC-32 and length its gzip trailer

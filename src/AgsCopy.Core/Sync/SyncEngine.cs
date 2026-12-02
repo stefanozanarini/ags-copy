@@ -31,7 +31,10 @@ public sealed class SyncResult
     public long FilesFailed { get; set; }
     public long FilesExtra { get; set; }
     public long DirsExtra { get; set; }
+    /// <summary>The first <see cref="ErrorCollector.MaxErrors"/>; all of them are in the log.</summary>
     public List<CopyError> Errors { get; } = [];
+    /// <summary>Every error, those beyond <see cref="Errors"/> included.</summary>
+    public long ErrorCount { get; set; }
     public List<VersionMove> Archived { get; } = [];
     public long ArchivedCount { get; set; }
     public string? VersionsFolder { get; set; }
@@ -466,7 +469,12 @@ public static class SyncEngine
 
         public SyncResult Result { get; } = new();
 
-        public void Error(CopyError e) => _errors.Enqueue(e);
+        /// <summary>Kept for the report and written in the log, which has them all.</summary>
+        public void Error(CopyError e)
+        {
+            _errors.Enqueue(e);
+            log($"ERROR {e.Code} ({e.Action}) {e.Path}: {e.Message}");
+        }
 
         public bool CreateDirectory(ITargetStore target, string relative)
         {
@@ -478,7 +486,7 @@ public static class SyncEngine
             }
             catch (Exception e) when (IsIo(e))
             {
-                _errors.Enqueue(new CopyError(target.Display(relative), Code(e), "Creating Directory", e.Message));
+                Error(new CopyError(target.Display(relative), Code(e), "Creating Directory", e.Message));
                 return false;
             }
         }
@@ -512,7 +520,7 @@ public static class SyncEngine
 
         private void CopyOne(ISourceStore source, ITargetStore target, SyncCopy c)
         {
-            var ok = false;
+            bool ok = false, remade = false;
             for (var attempt = 0; ; attempt++)
             {
                 try
@@ -527,16 +535,35 @@ public static class SyncEngine
                 }
                 catch (Exception e) when (IsIo(e) && !ct.IsCancellationRequested)
                 {
-                    // A file another program keeps open stays so for longer than the retries wait.
-                    if (attempt >= settings.Retries || IsLocked(e))
+                    // The index has the folder, the destination no longer (a run stopped before saving the
+                    // index, a folder deleted by hand): made again, and the file tried again at once.
+                    if (IsGone(e) && !remade && SyncPath.Parent(c.Target) is { Length: > 0 })
                     {
-                        _errors.Enqueue(new CopyError(source.Display(c.Source.Relative), Code(e), "Copying File", e.Message));
+                        remade = true;
+                        try
+                        {
+                            EnsureParent(target, c.Target);
+                            attempt--;
+                            continue;
+                        }
+                        catch (Exception x) when (IsIo(x))
+                        {
+                            // reported as the copy's error below
+                        }
+                    }
+                    // A file another program keeps open stays so for longer than the retries wait, and one
+                    // moved or deleted from the source does not come back.
+                    if (attempt >= settings.Retries || IsLocked(e) || IsGone(e))
+                    {
+                        Error(new CopyError(source.Display(c.Source.Relative), Code(e), "Copying File", e.Message));
                         break;
                     }
                     log($"Retry {attempt + 1} after {settings.RetryWaitSeconds}s: {source.Display(c.Source.Relative)}: {e.Message}");
                     Task.Delay(TimeSpan.FromSeconds(settings.RetryWaitSeconds), ct).Wait(ct);
                 }
             }
+            // The index was wrong about this folder, maybe about others: the next run reads the whole destination.
+            if (ok && remade) index?.Distrust();
             if (ok)
             {
                 Interlocked.Increment(ref _copied);
@@ -599,6 +626,10 @@ public static class SyncEngine
                         {
                             target.Delete(node.Relative, true);
                         }
+                        catch (Exception e) when (IsGone(e))
+                        {
+                            // gone already: what the mirror wanted
+                        }
                         catch (Exception e) when (IsIo(e))
                         {
                             Failed(target, node, node.Relative, e);
@@ -617,7 +648,7 @@ public static class SyncEngine
             void Failed(ITargetStore target, Removal node, string relative, Exception e)
             {
                 node.Failed = true;
-                _errors.Enqueue(new CopyError(target.Display(relative), Code(e), "Deleting Extra", e.Message));
+                Error(new CopyError(target.Display(relative), Code(e), "Deleting Extra", e.Message));
             }
 
             void Visit(LazyTarget state, Removal? item, Action<Removal?> add)
@@ -667,6 +698,10 @@ public static class SyncEngine
                         target.Delete(f.Relative, false);
                         shown?.FileDeleted();
                     }
+                    catch (Exception e) when (IsGone(e))
+                    {
+                        // gone already
+                    }
                     catch (Exception e) when (IsIo(e))
                     {
                         Failed(target, item, f.Relative, e);
@@ -705,9 +740,15 @@ public static class SyncEngine
                 if (settings.KeepVersions) index?.Remove(x.Entry.Relative, x.Entry.IsDirectory);
                 return true;
             }
+            catch (Exception e) when (IsGone(e))
+            {
+                // Gone already (the index still had it): nothing left to delete.
+                if (settings.KeepVersions) index?.Remove(x.Entry.Relative, x.Entry.IsDirectory);
+                return true;
+            }
             catch (Exception e) when (IsIo(e))
             {
-                _errors.Enqueue(new CopyError(target.Display(x.Entry.Relative), Code(e), "Deleting Extra", e.Message));
+                Error(new CopyError(target.Display(x.Entry.Relative), Code(e), "Deleting Extra", e.Message));
                 return false;
             }
         }
@@ -746,10 +787,28 @@ public static class SyncEngine
                 log($"Archived\t\t{target.Display(relative)}\t→ {target.Display(to)}");
                 return true;
             }
+            catch (Exception e) when (IsGone(e) && Missing(target, relative, isDirectory))
+            {
+                return true; // nothing there to keep
+            }
             catch (Exception e) when (IsIo(e))
             {
-                _errors.Enqueue(new CopyError(target.Display(relative), Code(e), "→ " + Versions.FolderName, e.Message));
+                Error(new CopyError(target.Display(relative), Code(e), "→ " + Versions.FolderName, e.Message));
                 return false;
+            }
+        }
+
+        private static bool Missing(ITargetStore target, string relative, bool isDirectory)
+        {
+            if (!isDirectory) return !target.FileExists(relative);
+            try
+            {
+                target.List(relative);
+                return false;
+            }
+            catch (Exception e) when (IsGone(e))
+            {
+                return true;
             }
         }
 
@@ -789,6 +848,7 @@ public static class SyncEngine
             Result.ArchivedCount = _archivedCount;
             Result.Archived.AddRange(_archived.Take(RunReport.MaxListedItems));
             Result.Errors.AddRange(_errors.Take(ErrorCollector.MaxErrors));
+            Result.ErrorCount = _errors.Count;
             if (_archivedCount > 0) Result.VersionsFolder = _versionsRoot;
             return Result;
         }
@@ -860,6 +920,9 @@ public static class SyncEngine
     /// </summary>
     public static bool IsTransient(Exception e) =>
         IsIo(e) && e is not (UnauthorizedAccessException or DirectoryNotFoundException or FileNotFoundException or PathTooLongException);
+
+    /// <summary>Not there: the file, or a folder on the way to it (codes 2 and 3).</summary>
+    public static bool IsGone(Exception e) => e is IOException && (e.HResult & 0xFFFF) is 2 or 3;
 
     private static int Code(Exception e) => e is UnauthorizedAccessException ? 5 : e.HResult & 0xFFFF;
 

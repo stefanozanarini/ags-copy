@@ -31,6 +31,15 @@ public sealed class DestinationIndex
         get { lock (_gate) return _folders.Count; }
     }
 
+    /// <summary>A run found the destination other than the index said: the next run reads all of it.</summary>
+    public bool Distrusted { get; private set; }
+
+    public void Distrust()
+    {
+        Distrusted = true;
+        VerifiedUtc = default;
+    }
+
     public bool NeedsVerify(DateTime nowUtc) => VerifiedUtc == default || nowUtc - VerifiedUtc > TimeSpan.FromDays(VerifyDays) || VerifiedUtc > nowUtc.AddDays(1);
 
     /// <summary>The items of a folder ("" = the root), or null when the index does not know it.</summary>

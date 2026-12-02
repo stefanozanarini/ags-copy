@@ -431,7 +431,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             {
                 var engineErrors = engineResults.SelectMany(r => r.Errors).ToList();
                 var errors = versions.Errors.Concat(engineErrors).Concat(found.Errors.Errors).ToList();
-                record.Errors = versions.Errors.Count + engineErrors.Count + found.Errors.Count;
+                // Counted in full, though the report lists only the first ones: the log has the others.
+                record.Errors = versions.Errors.Count + engineResults.Sum(r => Math.Max(r.ErrorCount, r.Errors.Count)) + found.Errors.Count;
                 record.ReportFile = reports.WriteRun(job.Id, stamp, new RunReport
                 {
                     JobName = job.Name,
@@ -1063,6 +1064,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         if (run.Last) rj.TotalsKnown = true;
         notes.Add(run.Label + (result.DestinationVerified
             ? Loc.Fl(lang, "run.index.verified", Fmt.Count(result.FoldersRead, culture), DestinationIndex.VerifyDays)
+            : index.Distrusted
+            ? Loc.Fl(lang, "run.index.distrusted", Fmt.Count(result.FoldersRead, culture), Fmt.Count(result.DestinationFoldersRead, culture))
             : Loc.Fl(lang, "run.index.used", Fmt.Count(result.FoldersRead, culture), Fmt.Count(result.DestinationFoldersRead, culture),
                 index.VerifiedUtc.ToLocalTime().ToString("g", culture), DestinationIndex.VerifyDays)));
         if (result.ArchivedCount > 0) notes.Add(run.Label + Loc.Fl(lang, "run.versions", Fmt.Count(result.ArchivedCount, culture), PathUtil.Combine(run.Dst, result.VersionsFolder!)));

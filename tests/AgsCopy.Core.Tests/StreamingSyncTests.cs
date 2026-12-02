@@ -277,6 +277,75 @@ public sealed class StreamingSyncTests : IDisposable
         }
     }
 
+    /// <summary>A file deleted from the source between the listing and the copy.</summary>
+    private sealed class VanishingSource(string root, string gone, int[] reads) : LocalSource(root), ISourceStore
+    {
+        public new Stream OpenRead(string relative)
+        {
+            if (relative != gone) return base.OpenRead(relative);
+            Interlocked.Increment(ref reads[0]);
+            throw new FileNotFoundException("Could not find file", relative);
+        }
+    }
+
+    [Fact]
+    public async Task A_file_gone_from_the_source_is_not_tried_again()
+    {
+        Write(Src, "a/gone.txt", "g");
+        Write(Src, "a/ok.txt", "o");
+        var reads = new[] { 0 };
+        var log = new List<string>();
+        var r = await Run(Job(), source: () => new VanishingSource(Src, "a/gone.txt", reads), retries: 5, log: log);
+        Assert.Equal(1, r.FilesCopied);
+        Assert.Equal(1, r.FilesFailed);
+        Assert.Equal(1, r.ErrorCount);
+        Assert.True(reads[0] <= 2, $"read {reads[0]} times"); // at most once more, after making its folder again
+        Assert.DoesNotContain(log, l => l.StartsWith("Retry", StringComparison.Ordinal));
+        Assert.Contains(log, l => l.StartsWith("ERROR 2 (Copying File)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Folders_gone_from_the_destination_behind_the_index_are_no_errors()
+    {
+        // A run stopped before it saved its index, or folders deleted by hand: the index still has them.
+        Write(Src, "a/old/x.txt", "x");
+        Write(Src, "a/keep/y.txt", "y");
+        await Run(Job(CopyMode.Mirror));
+        Directory.Delete(Path.Combine(Dst, "a", "old"), true);
+        Directory.Delete(Path.Combine(Dst, "a", "keep"), true);
+        Directory.Delete(Path.Combine(Src, "a", "old"), true);
+        Write(Src, "a/keep/new.txt", "n");
+
+        // The mirror would delete a/old, already gone; a/keep/new.txt goes into a folder that is not there.
+        var r = await Run(Job(CopyMode.Mirror));
+        Assert.Empty(r.Errors);
+        Assert.Equal(0, r.ErrorCount);
+        Assert.Equal(1, r.FilesCopied);
+        Assert.True(File.Exists(Path.Combine(Dst, "a", "keep", "new.txt")));
+        Assert.True(DestinationIndex.Load(IndexFile)!.NeedsVerify(DateTime.UtcNow));
+
+        // The next run reads the whole destination and brings back what the index wrongly had.
+        var next = await Run(Job(CopyMode.Mirror));
+        Assert.True(next.DestinationVerified);
+        Assert.Equal(1, next.FilesCopied);
+        Assert.True(File.Exists(Path.Combine(Dst, "a", "keep", "y.txt")));
+        Assert.False(DestinationIndex.Load(IndexFile)!.NeedsVerify(DateTime.UtcNow));
+    }
+
+    [Fact]
+    public async Task An_extra_gone_already_is_no_error_when_versions_are_kept()
+    {
+        Write(Src, "a/x.txt", "x");
+        Write(Src, "a/y.txt", "y");
+        await Run(Job(CopyMode.Mirror), versions: true);
+        File.Delete(Path.Combine(Src, "a", "y.txt"));
+        File.Delete(Path.Combine(Dst, "a", "y.txt"));
+
+        var r = await Run(Job(CopyMode.Mirror), versions: true);
+        Assert.Empty(r.Errors);
+        Assert.Equal(0, r.ArchivedCount);
+    }
+
     [Fact]
     public async Task A_dropped_connection_is_retried_at_once()
     {

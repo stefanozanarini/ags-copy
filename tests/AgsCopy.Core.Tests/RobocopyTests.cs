@@ -224,10 +224,13 @@ public class RobocopyArgsTests
         job.Options.ExcludeDirectories = ["Temp", "@eaDir"];
         var a = RobocopyArgs.Build(job, @"C:\a", @"D:\b", RobocopyPass.Full, false, null, false);
         var xd = a.Skip(a.IndexOf("/XD") + 1).TakeWhile(x => !x.StartsWith('/')).ToList();
-        Assert.Equal(["Temp", "@eaDir", "#recycle", "#snapshot", ".SynologyWorkingDirectory", "@Recycle", "@Recently-Snapshot", ".@__thumb", Versions.FolderName], xd);
+        Assert.Equal(["Temp", "@eaDir", "#recycle", "#snapshot", ".SynologyWorkingDirectory", "@Recycle", "@Recently-Snapshot", ".@__thumb",
+            "System Volume Information", "$RECYCLE.BIN", Versions.FolderName], xd);
         var exclusions = new Exclusions(job);
         Assert.True(exclusions.Excludes("Rivoli/transito/@eaDir", true));
         Assert.True(exclusions.Excludes("#RECYCLE", true));
+        Assert.True(exclusions.Excludes("Magliano/System Volume Information", true));
+        Assert.True(exclusions.Excludes("$Recycle.Bin", true));
         Assert.False(exclusions.Excludes("@eaDir", false)); // a file of that name is copied
         Assert.False(exclusions.Excludes("Rivoli", true));
 
