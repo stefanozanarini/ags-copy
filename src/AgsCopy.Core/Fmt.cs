@@ -23,6 +23,10 @@ public static class Fmt
 
     public static string Count(long n, CultureInfo? culture = null) => n.ToString("N0", culture ?? Loc.Culture);
 
+    /// <summary>A share of a whole, as "32%"; "0%" of nothing.</summary>
+    public static string Percent(long part, long whole, CultureInfo? culture = null) =>
+        (whole > 0 ? (double)part / whole : 0).ToString("0%", culture ?? Loc.Culture);
+
     public static string Duration(TimeSpan t)
     {
         if (t.TotalHours >= 1) return $"{(int)t.TotalHours}h {t.Minutes:00}m";

@@ -1069,7 +1069,19 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             : Loc.Fl(lang, "run.index.used", Fmt.Count(result.FoldersRead, culture), Fmt.Count(result.DestinationFoldersRead, culture),
                 index.VerifiedUtc.ToLocalTime().ToString("g", culture), DestinationIndex.VerifyDays)));
         if (result.ArchivedCount > 0) notes.Add(run.Label + Loc.Fl(lang, "run.versions", Fmt.Count(result.ArchivedCount, culture), PathUtil.Combine(run.Dst, result.VersionsFolder!)));
-        if (result.FilesCompressed > 0) notes.Add(run.Label + Loc.Fl(lang, "run.gz", Fmt.Count(result.FilesCompressed, culture)));
+        if (result.FilesCompressed > 0)
+            notes.Add(run.Label + Loc.Fl(lang, "run.gz", Fmt.Count(result.FilesCompressed, culture), Fmt.Bytes(result.CompressedOriginal, culture),
+                Fmt.Bytes(result.CompressedStored, culture), Fmt.Bytes(result.CompressedOriginal - result.CompressedStored, culture),
+                Fmt.Percent(result.CompressedOriginal - result.CompressedStored, result.CompressedOriginal, culture)));
+        if (result.DestinationCompressed is { Files: > 0 } total)
+        {
+            notes.Add(run.Label + Loc.Fl(lang, "run.gz.total", Fmt.Count(total.Files, culture), Fmt.Bytes(total.Original, culture),
+                Fmt.Bytes(total.Stored, culture), Fmt.Bytes(total.Saved, culture), Fmt.Percent(total.Saved, total.Original, culture)));
+            record.DestinationCompressedOriginal = (record.DestinationCompressedOriginal ?? 0) + total.Original;
+            record.DestinationCompressedStored = (record.DestinationCompressedStored ?? 0) + total.Stored;
+        }
+        record.CompressedOriginal += result.CompressedOriginal;
+        record.CompressedStored += result.CompressedStored;
 
         record.FilesCopied += result.FilesCopied;
         record.BytesCopied += result.BytesCopied;

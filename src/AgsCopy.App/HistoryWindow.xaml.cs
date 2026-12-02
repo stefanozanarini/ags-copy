@@ -15,6 +15,8 @@ public sealed class RunRow(RunRecord r)
     public string Trigger => Loc.T("trigger." + r.Trigger);
     public string Files => Fmt.Count(r.FilesCopied);
     public string Bytes => Fmt.Bytes(r.BytesCopied);
+    /// <summary>What compressing the files of this run saved; empty when nothing was compressed.</summary>
+    public string Saved => r.CompressedOriginal > 0 ? Fmt.Bytes(r.CompressedOriginal - r.CompressedStored) : "";
     public string Failed => Fmt.Count(Math.Max(r.FilesFailed, r.Errors));
     public string Archived => Fmt.Count(r.VersionsArchived);
     public int ExitCode => r.ExitCode;

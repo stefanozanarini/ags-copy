@@ -85,6 +85,36 @@ public sealed class StreamingSyncTests : IDisposable
         Assert.Equal("changed", Gunzip(Path.Combine(Dst, "d1", "sub1", "f0.txt" + Compression.Suffix)));
     }
 
+    [Fact]
+    public async Task Space_saved_by_compression_per_run_and_at_the_full_check()
+    {
+        Write(Src, "a/one.txt", new string('a', 20000));
+        Write(Src, "a/two.txt", new string('b', 30000));
+        Write(Src, "a/photo.jpg", "jpeg"); // not compressed
+
+        long OnDisk() => Directory.EnumerateFiles(Dst, "*" + Compression.Suffix, SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);
+
+        var first = await Run(Job(compress: true));
+        Assert.Equal(2, first.FilesCompressed);
+        Assert.Equal(50000, first.CompressedOriginal);
+        Assert.Equal(OnDisk(), first.CompressedStored);
+        Assert.True(first.CompressedStored < 1000);
+        // The first run reads the whole destination: the total is there.
+        Assert.Equal(new CompressionTotal(2, 50000, OnDisk()), first.DestinationCompressed);
+
+        Write(Src, "a/three.txt", new string('c', 10000));
+        var trusted = await Run(Job(compress: true));
+        Assert.Equal(10000, trusted.CompressedOriginal);
+        Assert.Null(trusted.DestinationCompressed);
+
+        // At the full check: what was there, measured in the destination, and what this run writes.
+        Write(Src, "a/four.txt", new string('d', 5000));
+        var check = await Run(Job(compress: true), now: DateTime.UtcNow.AddDays(DestinationIndex.VerifyDays + 1));
+        Assert.True(check.DestinationVerified);
+        Assert.Equal(new CompressionTotal(4, 65000, OnDisk()), check.DestinationCompressed);
+        Assert.Equal(65000 - OnDisk(), check.DestinationCompressed!.Saved);
+    }
+
     private static string Gunzip(string path)
     {
         using var z = new System.IO.Compression.GZipStream(File.OpenRead(path), System.IO.Compression.CompressionMode.Decompress);

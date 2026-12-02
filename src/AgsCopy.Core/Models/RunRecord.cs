@@ -42,6 +42,14 @@ public sealed class RunRecord
     public long FilesExtra { get; set; }
     public long DirsExtra { get; set; }
 
+    /// <summary>The files this run saved as .gz: their size in the source, and what was written.</summary>
+    public long CompressedOriginal { get; set; }
+    public long CompressedStored { get; set; }
+
+    /// <summary>All the .gz files in the destination, measured by a run that read all of it; null otherwise.</summary>
+    public long? DestinationCompressedOriginal { get; set; }
+    public long? DestinationCompressedStored { get; set; }
+
     /// <summary>Destination files and folders moved to the versions folder before the copy.</summary>
     public long VersionsArchived { get; set; }
 

@@ -191,6 +191,11 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
     `name.gz` while it is copied, so no temporary space is needed on the PC. 7-Zip and Windows 11
     Explorer open them. A name with no room left for `.gz` (255 characters, or 255 UTF-8 bytes on
     a NAS) is copied as it is.
+  - Space saved by the `.gz` files: each run's report tells what the files it compressed took in
+    the source and what was written (also in the history, *Saved*). A run that reads the whole
+    destination (the weekly full check, or *Run now with a full check*) also tells the total of
+    all the `.gz` files there: their size is read from the listing it makes anyway, so the total
+    costs no extra request and is never estimated. NTFS compression is not counted.
 - **Progress bar** in the job list while a job runs: percentage, bytes and files done out of the
   total, and an estimate of the time left. Robocopy jobs start copying at once, without listing the
   whole tree first: the bar shows the bytes and files copied so far, and a percentage only when

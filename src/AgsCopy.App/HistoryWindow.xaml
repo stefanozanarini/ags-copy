@@ -43,6 +43,7 @@
                 <DataGridTextColumn Header="{l:T history.trigger}" Binding="{Binding Trigger}" Width="100" />
                 <DataGridTextColumn Header="{l:T history.files}" Binding="{Binding Files}" Width="90" />
                 <DataGridTextColumn Header="{l:T history.bytes}" Binding="{Binding Bytes}" Width="90" />
+                <DataGridTextColumn Header="{l:T history.saved}" Binding="{Binding Saved}" Width="100" />
                 <DataGridTextColumn Header="{l:T history.failed}" Binding="{Binding Failed}" Width="70" />
                 <DataGridTextColumn Header="{l:T rep.archived}" Binding="{Binding Archived}" Width="80" />
                 <DataGridTextColumn Header="{l:T history.code}" Binding="{Binding ExitCode}" Width="60" />

@@ -46,6 +46,21 @@ public sealed class SyncResult
     public long DestinationFoldersRead { get; set; }
     /// <summary>Streaming run: the whole destination was read, not taken from the index.</summary>
     public bool DestinationVerified { get; set; }
+
+    /// <summary>The files this run saved as .gz: their size in the source, and what was written.</summary>
+    public long CompressedOriginal { get; set; }
+    public long CompressedStored { get; set; }
+    /// <summary>
+    /// Every .gz file AGS-Copy keeps in the destination, measured when a run reads the whole destination
+    /// (the index alone does not know what a file takes there); null on other runs.
+    /// </summary>
+    public CompressionTotal? DestinationCompressed { get; set; }
+}
+
+/// <summary>Files saved as .gz: their size in the source and what they take in the destination.</summary>
+public sealed record CompressionTotal(long Files, long Original, long Stored)
+{
+    public long Saved => Original - Stored;
 }
 
 /// <summary>How a streaming run reads the two trees.</summary>
@@ -230,7 +245,7 @@ public static class SyncEngine
         var extras = new ConcurrentQueue<SyncExtra>();
         var visited = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var queue = settings.ExtrasFirst ? Channel.CreateUnbounded<SyncCopy>() : Channel.CreateBounded<SyncCopy>(MaxQueued);
-        long unchanged = 0, destinationRead = 0, listErrors = 0;
+        long unchanged = 0, destinationRead = 0, listErrors = 0, gzFiles = 0, gzOriginal = 0, gzStored = 0;
         // Folders a dropped connection kept from being read: read again once the rest is done.
         var unread = new ConcurrentQueue<(string Dir, bool New)>();
         var lastChance = false;
@@ -307,7 +322,11 @@ public static class SyncEngine
             index.Retain(visited.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
             if (verify) index.VerifiedUtc = DateTime.UtcNow;
         }
-        return run.Finish();
+        run.Finish();
+        // A full read that went everywhere: the .gz files found there and those this run wrote.
+        if (verify && listErrors == 0 && !ct.IsCancellationRequested)
+            result.DestinationCompressed = new CompressionTotal(gzFiles + result.FilesCompressed, gzOriginal + result.CompressedOriginal, gzStored + result.CompressedStored);
+        return result;
 
         // A listing that fails on a dropped connection is tried again at once, as a copy is.
         IReadOnlyList<SyncEntry> Listed(Func<IReadOnlyList<SyncEntry>> list, string display)
@@ -393,6 +412,13 @@ public static class SyncEngine
 
             var c = SyncPlan.Compare(source, destination, settings.Compress);
             Interlocked.Add(ref unchanged, c.Unchanged);
+            if (verify && c.UnchangedCompressed > 0)
+            {
+                // Read from the destination itself: what each .gz takes there.
+                Interlocked.Add(ref gzFiles, c.UnchangedCompressed);
+                Interlocked.Add(ref gzOriginal, c.UnchangedCompressedOriginal);
+                Interlocked.Add(ref gzStored, c.UnchangedCompressedStored);
+            }
             foreach (var x in c.Extras)
             {
                 // A folder the mirror deletes is counted while it is deleted, not read twice.
@@ -465,7 +491,7 @@ public static class SyncEngine
         private readonly ConcurrentQueue<CopyError> _errors = new();
         private readonly ConcurrentQueue<VersionMove> _archived = new();
         private readonly ConcurrentDictionary<string, Lazy<bool>> _archiveDirs = new(StringComparer.OrdinalIgnoreCase);
-        private long _copied, _bytes, _compressed, _failed, _archivedCount;
+        private long _copied, _bytes, _compressed, _compressedOriginal, _compressedStored, _failed, _archivedCount;
 
         public SyncResult Result { get; } = new();
 
@@ -521,6 +547,7 @@ public static class SyncEngine
         private void CopyOne(ISourceStore source, ITargetStore target, SyncCopy c)
         {
             bool ok = false, remade = false;
+            long stored = 0;
             for (var attempt = 0; ; attempt++)
             {
                 try
@@ -529,7 +556,7 @@ public static class SyncEngine
                     var overwrite = c.Overwrite || (trusted && settings.KeepVersions && target.FileExists(c.Target));
                     if (overwrite && settings.KeepVersions && !Archive(target, c.Target, VersionReason.Overwritten, false))
                         break; // never overwrite what could not be kept
-                    Copy(source, target, c, ct);
+                    stored = Copy(source, target, c, ct);
                     ok = true;
                     break;
                 }
@@ -568,7 +595,12 @@ public static class SyncEngine
             {
                 Interlocked.Increment(ref _copied);
                 Interlocked.Add(ref _bytes, c.Source.Size);
-                if (c.Compressed) Interlocked.Increment(ref _compressed);
+                if (c.Compressed)
+                {
+                    Interlocked.Increment(ref _compressed);
+                    Interlocked.Add(ref _compressedOriginal, c.Source.Size);
+                    Interlocked.Add(ref _compressedStored, stored);
+                }
                 index?.Put(new SyncEntry(c.Target, false, c.Source.Size, c.Source.ModifiedUtc));
                 progress.AddFile(c.Source.Size);
                 log($"{(c.Overwrite ? "Newer" : "New File")}\t{c.Source.Size}\t{source.Display(c.Source.Relative)}{(c.Compressed ? "\t→ " + Compression.Suffix : "")}");
@@ -844,6 +876,8 @@ public static class SyncEngine
             Result.FilesCopied = _copied;
             Result.BytesCopied = _bytes;
             Result.FilesCompressed = _compressed;
+            Result.CompressedOriginal = _compressedOriginal;
+            Result.CompressedStored = _compressedStored;
             Result.FilesFailed = _failed;
             Result.ArchivedCount = _archivedCount;
             Result.Archived.AddRange(_archived.Take(RunReport.MaxListedItems));
@@ -854,26 +888,30 @@ public static class SyncEngine
         }
     }
 
-    private static void Copy(ISourceStore source, ITargetStore target, SyncCopy c, CancellationToken ct)
+    /// <returns>The bytes written to the destination.</returns>
+    private static long Copy(ISourceStore source, ITargetStore target, SyncCopy c, CancellationToken ct)
     {
         var temp = c.Target + TempSuffix;
         try
         {
+            long written;
             using (var input = source.OpenRead(c.Source.Relative))
-            using (var output = target.Create(temp))
+            using (var output = new CountingStream(target.Create(temp)))
             {
                 if (c.Compressed)
                 {
-                    using var gzip = AgsGzip.Create(output);
-                    input.CopyToAsync(gzip, 1 << 16, ct).GetAwaiter().GetResult();
+                    using (var gzip = AgsGzip.Create(output))
+                        input.CopyToAsync(gzip, 1 << 16, ct).GetAwaiter().GetResult();
                 }
                 else
                 {
                     input.CopyToAsync(output, 1 << 16, ct).GetAwaiter().GetResult();
                 }
+                written = output.Written;
             }
             target.Replace(temp, c.Target);
             target.SetModified(c.Target, c.Source.ModifiedUtc);
+            return written;
         }
         catch
         {
@@ -920,6 +958,50 @@ public static class SyncEngine
     /// </summary>
     public static bool IsTransient(Exception e) =>
         IsIo(e) && e is not (UnauthorizedAccessException or DirectoryNotFoundException or FileNotFoundException or PathTooLongException);
+
+    /// <summary>A stream written through, counting the bytes; closes the one it wraps.</summary>
+    private sealed class CountingStream(Stream inner) : Stream
+    {
+        public long Written { get; private set; }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            inner.Write(buffer, offset, count);
+            Written += count;
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            inner.Write(buffer);
+            Written += buffer.Length;
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            await inner.WriteAsync(buffer, ct).ConfigureAwait(false);
+            Written += buffer.Length;
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) =>
+            WriteAsync(buffer.AsMemory(offset, count), ct).AsTask();
+
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken ct) => inner.FlushAsync(ct);
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
 
     /// <summary>Not there: the file, or a folder on the way to it (codes 2 and 3).</summary>
     public static bool IsGone(Exception e) => e is IOException && (e.HResult & 0xFFFF) is 2 or 3;
