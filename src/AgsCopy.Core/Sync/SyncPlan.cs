@@ -135,6 +135,7 @@ public sealed class SyncPlan
             {
                 c.Unchanged++;
                 c.UnchangedBytes += s.Size;
+                c.UnchangedStored += d.Size;
                 if (gz)
                 {
                     c.UnchangedCompressed++;
@@ -160,6 +161,8 @@ public sealed class FolderComparison
     public List<SyncEntry> Extras { get; } = [];
     public long Unchanged { get; set; }
     public long UnchangedBytes { get; set; }
+    /// <summary>What the unchanged files take in the destination (less than <see cref="UnchangedBytes"/> for .gz).</summary>
+    public long UnchangedStored { get; set; }
     /// <summary>The unchanged files kept as .gz: their size in the source and in the destination (as listed).</summary>
     public long UnchangedCompressed { get; set; }
     public long UnchangedCompressedOriginal { get; set; }

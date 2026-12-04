@@ -195,6 +195,54 @@ public sealed class StreamingSyncTests : IDisposable
     }
 
     [Fact]
+    public async Task Source_and_destination_totals()
+    {
+        var text = new string('a', 10_000);
+        Write(Src, "a/x.txt", text);
+        Write(Src, "a/b/y.txt", text);
+        Write(Src, "z.bin", "12345");
+        Write(Dst, "kept/old.txt", "123");
+
+        var first = await Run(Job(compress: true));
+        Assert.True(first.DestinationVerified);
+        Assert.Equal(new TreeTotal(3, 20_005, 20_005), first.SourceTotal);
+        Assert.Equal(3, first.DestinationTotal!.Files);
+        Assert.Equal(20_005, first.DestinationTotal.Bytes);
+        Assert.True(first.DestinationTotal.Stored < 1_000);
+        Assert.Equal(new TreeTotal(1, 3, 3), first.DestinationOther);
+        Assert.Equal(0, first.MissingFiles);
+
+        // Trusting the index: the source is counted, the destination only at the full check.
+        var again = await Run(Job(compress: true));
+        Assert.Equal(3, again.SourceTotal!.Files);
+        Assert.Null(again.DestinationTotal);
+
+        var check = await Run(Job(compress: true), now: DateTime.UtcNow.AddDays(8));
+        Assert.Equal(first.DestinationTotal, check.DestinationTotal);
+    }
+
+    [Fact]
+    public async Task A_name_taken_in_the_versions_gets_a_number()
+    {
+        // A NAS can hold "Word" and "word" side by side; over Windows the second one finds the first in the versions.
+        Write(Src, "a/x.txt", "x");
+        await Run(Job(CopyMode.Mirror), versions: true);
+        Write(Dst, "a/old/f.txt", "folder");
+        Write(Dst, "a/y.txt", "file");
+        var stamp = Path.Combine(Dst, Versions.FolderName, "2026-02-01_220000", "a");
+        Write(stamp, "old/first.txt", "already there");
+        Write(stamp, "y.txt", "already there");
+
+        var r = await Run(Job(CopyMode.Mirror), versions: true, now: DateTime.UtcNow.AddDays(8)); // the full check finds them
+        Assert.Empty(r.Errors);
+        Assert.Equal(2, r.ArchivedCount);
+        Assert.Equal("folder", File.ReadAllText(Path.Combine(stamp, "old (2)", "f.txt")));
+        Assert.Equal("file", File.ReadAllText(Path.Combine(stamp, "y (2).txt")));
+        Assert.Equal("already there", File.ReadAllText(Path.Combine(stamp, "y.txt")));
+        Assert.False(Directory.Exists(Path.Combine(Dst, "a", "old")));
+    }
+
+    [Fact]
     public async Task Extras_first_deletes_before_copying()
     {
         Tree(10, 2);

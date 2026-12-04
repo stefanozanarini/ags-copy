@@ -344,6 +344,14 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
                     await RunRobocopyAsync(run, rj, startLocal, logDir, stamp, parts, notes, versions, lang, ct);
             }
 
+            // Totals only for a job the engine copied all of, every part read in full: a part short of them
+            // would make the rest look like a mismatch.
+            if (runs.Any(r => !r.Engine) || engineResults.Any(r => r.SourceTotal == null))
+                record.SourceFiles = record.SourceBytes = null;
+            if (record.SourceFiles == null || engineResults.Any(r => r.DestinationTotal == null))
+                record.DestinationFiles = record.DestinationBytes = record.DestinationStored = null;
+            if (record.SourceFiles > record.DestinationFiles) record.Outcome = Worse(record.Outcome, RunOutcome.Warning);
+
             // Links the walks found while the copy ran: each copied now, for every destination of its source.
             foreach (var (i, found) in linkScans)
             {
@@ -1080,6 +1088,23 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
                 Fmt.Bytes(total.Stored, culture), Fmt.Bytes(total.Saved, culture), Fmt.Percent(total.Saved, total.Original, culture)));
             record.DestinationCompressedOriginal = (record.DestinationCompressedOriginal ?? 0) + total.Original;
             record.DestinationCompressedStored = (record.DestinationCompressedStored ?? 0) + total.Stored;
+        }
+        if (result.SourceTotal is { } src)
+        {
+            notes.Add(run.Label + Loc.Fl(lang, "run.total.source", Fmt.Count(src.Files, culture), Fmt.Bytes(src.Bytes, culture)));
+            record.SourceFiles = (record.SourceFiles ?? 0) + src.Files;
+            record.SourceBytes = (record.SourceBytes ?? 0) + src.Bytes;
+        }
+        if (result.DestinationTotal is { } dst)
+        {
+            notes.Add(run.Label + Loc.Fl(lang, "run.total.destination", Fmt.Count(dst.Files, culture), Fmt.Bytes(dst.Bytes, culture), Fmt.Bytes(dst.Stored, culture)));
+            if (result.DestinationOther is { Files: > 0 } other)
+                notes.Add(run.Label + Loc.Fl(lang, "run.total.other", Fmt.Count(other.Files, culture), Fmt.Bytes(other.Bytes, culture)));
+            if (result.MissingFiles > 0)
+                notes.Add(run.Label + Loc.Fl(lang, "run.total.missing", Fmt.Count(result.MissingFiles, culture), Fmt.Bytes(result.MissingBytes, culture)));
+            record.DestinationFiles = (record.DestinationFiles ?? 0) + dst.Files;
+            record.DestinationBytes = (record.DestinationBytes ?? 0) + dst.Bytes;
+            record.DestinationStored = (record.DestinationStored ?? 0) + dst.Stored;
         }
         record.CompressedOriginal += result.CompressedOriginal;
         record.CompressedStored += result.CompressedStored;

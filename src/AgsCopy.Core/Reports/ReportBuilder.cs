@@ -76,6 +76,15 @@ public static class ReportBuilder
         Fact(sb, T("rep.skipped"), Fmt.Count(r.FilesSkipped, c) + " " + T("rep.files"), T("rep.skipped.sub"));
         Fact(sb, T("rep.errors"), Fmt.Count(rep.ErrorCount, c), r.FilesFailed > 0 ? F("rep.failedfiles", Fmt.Count(r.FilesFailed, c)) : "", rep.ErrorCount > 0 ? "bad" : null);
         Fact(sb, T("rep.duration"), Fmt.Duration(r.Duration), Fmt.Bytes((long)(r.BytesCopied / seconds), c) + "/s");
+        if (r.SourceFiles is { } sf) Fact(sb, T("rep.source"), Fmt.Count(sf, c) + " " + T("rep.files"), Fmt.Bytes(r.SourceBytes ?? 0, c));
+        if (r.DestinationFiles is { } df)
+        {
+            var missing = (r.SourceFiles ?? df) - df;
+            Fact(sb, T("rep.destination"), Fmt.Count(df, c) + " " + T("rep.files"),
+                missing > 0 ? F("rep.destination.missing", Fmt.Count(missing, c), Fmt.Bytes(Math.Max(0, (r.SourceBytes ?? 0) - (r.DestinationBytes ?? 0)), c))
+                    : F("rep.destination.sub", Fmt.Bytes(r.DestinationBytes ?? 0, c), Fmt.Bytes(r.DestinationStored ?? 0, c)),
+                missing > 0 ? "bad" : null);
+        }
         if (rep.KeepVersions) Fact(sb, T("rep.archived"), Fmt.Count(rep.ArchivedCount, c), F("rep.retention", rep.RetentionDays));
         if (rep.Mode == CopyMode.Mirror && !rep.KeepVersions) Fact(sb, T("rep.deleted"), Fmt.Count(rep.DeletedCount, c), T("rep.deleted.sub"), rep.DeletedCount > 0 ? "warn" : null);
         sb.Append("</section>");

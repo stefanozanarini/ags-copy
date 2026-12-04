@@ -55,7 +55,22 @@ public sealed class SyncResult
     /// (the index alone does not know what a file takes there); null on other runs.
     /// </summary>
     public CompressionTotal? DestinationCompressed { get; set; }
+
+    /// <summary>The files in the source (exclusions left out), when the walk read every folder; null otherwise.</summary>
+    public TreeTotal? SourceTotal { get; set; }
+    /// <summary>
+    /// Full check only: the source's files the destination holds after the run (each as large as in the source,
+    /// and what it takes there), and the files the source does not have that it keeps (Copy mode). Null on other runs.
+    /// </summary>
+    public TreeTotal? DestinationTotal { get; set; }
+    public TreeTotal? DestinationOther { get; set; }
+    /// <summary>The source's files the destination does not hold after a full check.</summary>
+    public long MissingFiles => SourceTotal != null && DestinationTotal != null ? Math.Max(0, SourceTotal.Files - DestinationTotal.Files) : 0;
+    public long MissingBytes => SourceTotal != null && DestinationTotal != null ? Math.Max(0, SourceTotal.Bytes - DestinationTotal.Bytes) : 0;
 }
+
+/// <summary>Files, their size, and what they take where they are kept (smaller for .gz).</summary>
+public sealed record TreeTotal(long Files, long Bytes, long Stored);
 
 /// <summary>Files saved as .gz: their size in the source and what they take in the destination.</summary>
 public sealed record CompressionTotal(long Files, long Original, long Stored)
@@ -246,6 +261,7 @@ public static class SyncEngine
         var visited = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var queue = settings.ExtrasFirst ? Channel.CreateUnbounded<SyncCopy>() : Channel.CreateBounded<SyncCopy>(MaxQueued);
         long unchanged = 0, destinationRead = 0, listErrors = 0, gzFiles = 0, gzOriginal = 0, gzStored = 0;
+        long sourceFiles = 0, sourceBytes = 0, unchangedBytes = 0, unchangedStored = 0, keptFiles = 0, keptBytes = 0;
         // Folders a dropped connection kept from being read: read again once the rest is done.
         var unread = new ConcurrentQueue<(string Dir, bool New)>();
         var lastChance = false;
@@ -326,6 +342,17 @@ public static class SyncEngine
         // A full read that went everywhere: the .gz files found there and those this run wrote.
         if (verify && listErrors == 0 && !ct.IsCancellationRequested)
             result.DestinationCompressed = new CompressionTotal(gzFiles + result.FilesCompressed, gzOriginal + result.CompressedOriginal, gzStored + result.CompressedStored);
+        if (listErrors == 0 && !ct.IsCancellationRequested)
+        {
+            result.SourceTotal = new TreeTotal(sourceFiles, sourceBytes, sourceBytes);
+            if (verify)
+            {
+                // What the destination held of the source's files, and what this run wrote there.
+                var written = result.BytesCopied - result.CompressedOriginal + result.CompressedStored;
+                result.DestinationTotal = new TreeTotal(unchanged + result.FilesCopied, unchangedBytes + result.BytesCopied, unchangedStored + written);
+                result.DestinationOther = new TreeTotal(keptFiles, keptBytes, keptBytes);
+            }
+        }
         return result;
 
         // A listing that fails on a dropped connection is tried again at once, as a copy is.
@@ -412,6 +439,14 @@ public static class SyncEngine
 
             var c = SyncPlan.Compare(source, destination, settings.Compress);
             Interlocked.Add(ref unchanged, c.Unchanged);
+            Interlocked.Add(ref unchangedBytes, c.UnchangedBytes);
+            Interlocked.Add(ref unchangedStored, c.UnchangedStored);
+            foreach (var f in source)
+            {
+                if (f.IsDirectory || f.Link) continue;
+                Interlocked.Increment(ref sourceFiles);
+                Interlocked.Add(ref sourceBytes, f.Size);
+            }
             if (verify && c.UnchangedCompressed > 0)
             {
                 // Read from the destination itself: what each .gz takes there.
@@ -424,6 +459,12 @@ public static class SyncEngine
                 // A folder the mirror deletes is counted while it is deleted, not read twice.
                 var (files, bytes) = !x.IsDirectory ? (1, x.Size) : run.DeletesExtras ? (0, 0) : CountTree(pair.Target, x.Relative);
                 extras.Enqueue(new SyncExtra(x, files, bytes));
+                if (settings.Mode != CopyMode.Mirror)
+                {
+                    // Copy mode keeps them.
+                    Interlocked.Add(ref keptFiles, files);
+                    Interlocked.Add(ref keptBytes, bytes);
+                }
             }
             foreach (var (sub, exists) in c.Folders)
             {
@@ -813,7 +854,23 @@ public static class SyncEngine
             try
             {
                 EnsureParent(target, to);
-                target.Move(relative, to);
+                try
+                {
+                    target.Move(relative, to);
+                }
+                catch (Exception e) when (IsIo(e) && !IsGone(e) && Taken(target, to))
+                {
+                    // The name is taken in this run's versions: a share that tells case apart (a NAS) can hold
+                    // "Word" and "word" side by side, and Windows sees both as one name. The next free "Word (2)".
+                    for (var n = 2; ; n++)
+                    {
+                        var numbered = Numbered(to, n, isDirectory);
+                        if (Taken(target, numbered)) continue;
+                        target.Move(relative, numbered);
+                        to = numbered;
+                        break;
+                    }
+                }
                 Interlocked.Increment(ref _archivedCount);
                 if (_archived.Count < RunReport.MaxListedItems) _archived.Enqueue(new VersionMove(target.Display(relative), relative, isDirectory, reason));
                 log($"Archived\t\t{target.Display(relative)}\t→ {target.Display(to)}");
@@ -828,6 +885,19 @@ public static class SyncEngine
                 Error(new CopyError(target.Display(relative), Code(e), "→ " + Versions.FolderName, e.Message));
                 return false;
             }
+        }
+
+        /// <summary>Whether a file or a folder already has this name.</summary>
+        private static bool Taken(ITargetStore target, string relative) => target.FileExists(relative) || !Missing(target, relative, true);
+
+        /// <summary>"a/Word" → "a/Word (2)", "a/y.txt" → "a/y (2).txt".</summary>
+        private static string Numbered(string relative, int n, bool isDirectory)
+        {
+            var parent = SyncPath.Parent(relative);
+            var name = relative[(string.IsNullOrEmpty(parent) ? 0 : parent.Length + 1)..];
+            var dot = isDirectory ? -1 : name.LastIndexOf('.');
+            name = dot > 0 ? $"{name[..dot]} ({n}){name[dot..]}" : $"{name} ({n})";
+            return SyncPath.Join(parent ?? "", name);
         }
 
         private static bool Missing(ITargetStore target, string relative, bool isDirectory)

@@ -107,6 +107,8 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
   - Version folders older than the retention (days, 0 = forever) are deleted when each run
     starts, before anything is copied, so they make room first.
   - The versions folder is always excluded from robocopy, so a mirror never purges it.
+  - A NAS that tells case apart can hold `Word` and `word` side by side, which Windows sees as
+    one name: the second one moved in the same run is kept as `Word (2)`.
 - **Full destination** (option, Mirror without versions): the extras, which a mirror deletes
   anyway, are deleted before the copy instead of after it, so the new files have room. The
   `robocopy /L` pass tells what they are; the report lists them as usual.
@@ -196,6 +198,10 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
     destination (the weekly full check, or *Run now with a full check*) also tells the total of
     all the `.gz` files there: their size is read from the listing it makes anyway, so the total
     costs no extra request and is never estimated. NTFS compression is not counted.
+  - Source and destination totals (engine runs): each report tells the files in the source and
+    their size; the full check also tells how many of them the destination holds, with their size
+    and what they take there, and the files Copy mode keeps that the source no longer has. Source
+    files missing from the destination make the run a warning and are named in the report.
 - **Progress bar** in the job list while a job runs: percentage, bytes and files done out of the
   total, and an estimate of the time left. Robocopy jobs start copying at once, without listing the
   whole tree first: the bar shows the bytes and files copied so far, and a percentage only when

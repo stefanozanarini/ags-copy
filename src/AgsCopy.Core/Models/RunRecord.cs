@@ -50,6 +50,14 @@ public sealed class RunRecord
     public long? DestinationCompressedOriginal { get; set; }
     public long? DestinationCompressedStored { get; set; }
 
+    /// <summary>The files in the source, when every part was copied by the engine and read in full; null otherwise.</summary>
+    public long? SourceFiles { get; set; }
+    public long? SourceBytes { get; set; }
+    /// <summary>The source's files in the destination after a full check (their size, and what they take there); null otherwise.</summary>
+    public long? DestinationFiles { get; set; }
+    public long? DestinationBytes { get; set; }
+    public long? DestinationStored { get; set; }
+
     /// <summary>Destination files and folders moved to the versions folder before the copy.</summary>
     public long VersionsArchived { get; set; }
 
