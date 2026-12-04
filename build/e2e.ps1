@@ -315,6 +315,51 @@ Check ($resumed.outcome -eq 'Success') "resumed run: $($resumed.outcome): $($res
 Check ($cut.outcome -eq 'Failed' -and $cut.message -like '*watchdog*') "interrupted run recorded: $($cut.message)"
 Check ((Get-ChildItem $slowCopy -Recurse -File).Count -eq 30000) 'every file copied by the resumed run'
 
+Step 'An earlier point of a VM backup mounts through a differencing disk'
+# A real NTFS disk in a fixed VHD; the file is changed in the VHD itself, and the differencing disk
+# AGS-Copy writes holds the blocks as they were: Windows must mount it and read the old file.
+$vhdDir = "$work\vhd"
+New-Item -ItemType Directory -Force $vhdDir | Out-Null
+$parent = "$vhdDir\disk.vhd"
+function DiskPart($lines) {
+    Set-Content "$vhdDir\dp.txt" $lines -Encoding ascii
+    diskpart /s "$vhdDir\dp.txt" | Out-Null
+    if ($LASTEXITCODE) { throw "diskpart failed: $lines" }
+}
+DiskPart @("create vdisk file=`"$parent`" maximum=64 type=fixed", "select vdisk file=`"$parent`"", 'attach vdisk',
+    'create partition primary', 'format fs=ntfs quick label=E2EVM', 'assign letter=Q')
+$old = 'monday-' * 3000
+[System.IO.File]::WriteAllText('Q:\a.txt', $old)
+DiskPart @("select vdisk file=`"$parent`"", 'detach vdisk')
+$raw = [System.IO.File]::ReadAllBytes($parent)
+$at = [System.Text.Encoding]::ASCII.GetString($raw).IndexOf($old)
+Check ($at -gt 0) "file data found in the VHD at $at"
+$start = [long]([math]::Floor($at / 4096) * 4096)
+$length = [int]([math]::Ceiling(($at + $old.Length) / 4096) * 4096 - $start)
+$before = [byte[]]::new($length)
+[Array]::Copy($raw, $start, $before, 0, $length)
+$new = [System.Text.Encoding]::ASCII.GetBytes('friday-' * 3000)
+$f = [System.IO.File]::OpenWrite($parent); $f.Seek($at, 'Begin') | Out-Null; $f.Write($new, 0, $new.Length); $f.Dispose()
+
+Add-Type -Path "$env:ProgramFiles\AGS-Copy\AgsCopy.Core.dll"
+$child = "$vhdDir\point.vhd"
+$blocks = [System.Collections.Generic.List[System.ValueTuple[long, byte[]]]]::new()
+$blocks.Add([System.ValueTuple[long, byte[]]]::new($start, $before))
+[AgsCopy.Core.Sync.Vhd]::WriteDifferencing($child, $parent, $blocks)
+function ReadOnlyMount($image) {
+    $disk = Mount-DiskImage -ImagePath $image -Access ReadOnly -PassThru | Get-Disk
+    if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
+    $part = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1MB } | Select-Object -First 1
+    if (-not $part.DriveLetter) { $part | Add-PartitionAccessPath -AssignDriveLetter; $part = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber }
+    "$($part.DriveLetter):\"
+}
+$drive = ReadOnlyMount $parent
+Check ((Get-Content "$drive\a.txt" -Raw) -eq ('friday-' * 3000)) 'the latest point reads the new file'
+Dismount-DiskImage -ImagePath $parent | Out-Null
+$drive = ReadOnlyMount $child
+Check ((Get-Content "$drive\a.txt" -Raw) -eq $old) "the earlier point reads the file as it was ($drive)"
+Dismount-DiskImage -ImagePath $child | Out-Null
+
 Step 'Uninstall'
 $p = Start-Process msiexec.exe -ArgumentList "/x `"$((Resolve-Path $Msi).Path)`" /qn" -Wait -PassThru
 Check ($p.ExitCode -eq 0) "msiexec /x exit code $($p.ExitCode)"

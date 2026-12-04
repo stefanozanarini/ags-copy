@@ -164,7 +164,7 @@ public sealed class RunningJob
 }
 
 /// <summary>Runs, previews and checks jobs.</summary>
-public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStore reports, ServiceSettings settings, M365Accounts m365, ILogger<JobExecutor> log) : IHostedService
+public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStore reports, ServiceSettings settings, M365Accounts m365, VmMounts vmMounts, ILogger<JobExecutor> log) : IHostedService
 {
     private const int MaxExtraEntriesCounted = 200_000;
     private const long MaxLogBytes = 4 * 1024 * 1024;
@@ -296,6 +296,12 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         {
             rj.SetPhase("activity.phase.connect");
             leases.AddRange(await ConnectWaitingAsync(job, rj, notes, lang, ct));
+            if (job.Sources.Count > 0 && job.Sources[0].IsAzureVm)
+            {
+                rj.SetPhase(null);
+                await Task.Run(() => BackupAzureVm(job, rj, Path.Combine(logDir, $"{stamp}-vm.part"), parts, notes, lang, ct), ct);
+                return;
+            }
             if (record.Trigger == RunTrigger.Verify)
             {
                 rj.SetPhase(null);
@@ -1548,6 +1554,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     {
         if (req.Endpoint.IsSftp) return TestSftp(req, stored, lang);
         if (req.Endpoint.IsM365) return m365.Test(req, lang);
+        if (req.Endpoint.IsAzureVm) return m365.TestAzureVm(req, lang);
         var path = PathUtil.NormalizeDir(req.Endpoint.Path);
         if (!PathUtil.IsAbsolute(path))
             return new PathTestResult { Message = Loc.Tl(lang, req.IsDestination ? "val.destination" : "val.source") };
@@ -1689,6 +1696,63 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         record.ExitCode = damaged > 0 || all.Errors.Count > 0 ? 8 : 0;
         record.Outcome = damaged > 0 || all.Errors.Count > 0 ? RunOutcome.Warning : RunOutcome.Success;
         return all;
+    }
+
+    /// <summary>
+    /// An Azure VM's disks into the destination as .vhd files, from snapshots (see <see cref="VmImageBackup"/>).
+    /// "Run now with a full check" starts a new week, which checks every block of the copy.
+    /// </summary>
+    private void BackupAzureVm(CopyJob job, RunningJob rj, string partFile, List<(string Label, string Command, string File)> parts,
+        List<string> notes, string? lang, CancellationToken ct)
+    {
+        var record = rj.Record;
+        var culture = Loc.CultureOf(lang);
+        var location = AzureVmLocation.TryParse(job.Sources[0].Path) ?? throw new ServiceException(Loc.Tl(lang, "val.source"));
+        var dst = PathUtil.NormalizeDir(job.Destinations[0].Path);
+        if (vmMounts.IsMounted(job.Id)) throw new ServiceException(Loc.Tl(lang, "err.vm.mounted"));
+        var arm = m365.Arm(job.Sources[0].Account, lang);
+        // The snapshots' data comes with their SAS URLs: no token, and nothing but GET.
+        var blobs = new GraphApi(_ => Task.FromResult(""), readOnly: true);
+        parts.Add(("vm", Loc.Fl(lang, "run.azvm.cmd", location.Describe(), VmImageBackup.VmFolder(dst, location)), partFile));
+        using var writer = new StreamWriter(partFile, false, new UTF8Encoding(true));
+        void Log(string line)
+        {
+            lock (writer) writer.WriteLine($"{DateTime.Now:HH:mm:ss}  {line}");
+            rj.Line(line);
+        }
+
+        var counter = new ProgressCounter(dst);
+        lock (rj.Counters) rj.Counters.Add(counter);
+        var threads = Math.Clamp(job.Options.Threads, 1, 16);
+        var activity = rj.AddProcess("vm", location.Describe(), dst, counter);
+        activity.Threads = threads;
+        activity.State = ProcessState.Copying;
+        activity.StartedUtc = DateTime.UtcNow;
+        try
+        {
+            var backup = new VmImageBackup(arm, sas => new SnapshotReader(blobs, sas), Log)
+            {
+                Threads = threads,
+                NewWeekNow = rj.FullCheck,
+                Progress = n => counter.AddFile(n),
+            };
+            var r = backup.Run(location, dst, job.Id.ToString("N"), job.Options.VersionRetentionDays, DateTime.UtcNow, ct);
+            Log($"{r.Kind}: {r.BytesChanged} bytes written, {r.BytesDownloaded} downloaded, {r.BlocksRepaired} blocks repaired, {r.WeeksRemoved} weeks removed");
+            record.BytesCopied = r.BytesChanged;
+            notes.Add(Loc.Fl(lang, "run.azvm." + r.Kind, Fmt.Bytes(r.BytesChanged, culture), Fmt.Bytes(r.BytesDownloaded, culture)));
+            if (r.WeeksRemoved > 0) notes.Add(Loc.Fl(lang, "run.azvm.pruned", r.WeeksRemoved, job.Options.VersionRetentionDays));
+            notes.AddRange(r.Notes);
+            record.ExitCode = r.BlocksRepaired > 0 ? 1 : 0;
+            record.Outcome = r.BlocksRepaired > 0 || r.Notes.Count > 0 ? RunOutcome.Warning : RunOutcome.Success;
+        }
+        finally
+        {
+            lock (activity)
+            {
+                activity.State = ProcessState.Done;
+                activity.EndedUtc = DateTime.UtcNow;
+            }
+        }
     }
 
     /// <summary>How many times a run tries its network folders, <see cref="ConnectWait"/> apart, before it fails.</summary>
