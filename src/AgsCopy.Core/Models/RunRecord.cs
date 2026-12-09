@@ -53,10 +53,15 @@ public sealed class RunRecord
     /// <summary>The files in the source, when every part was copied by the engine and read in full; null otherwise.</summary>
     public long? SourceFiles { get; set; }
     public long? SourceBytes { get; set; }
-    /// <summary>The source's files in the destination after a full check (their size, and what they take there); null otherwise.</summary>
+    /// <summary>
+    /// The source's files in the destination after the run (their size, and what they take there, measured only
+    /// by a full check), when the source totals are known; null otherwise.
+    /// </summary>
     public long? DestinationFiles { get; set; }
     public long? DestinationBytes { get; set; }
     public long? DestinationStored { get; set; }
+    /// <summary>Set when the destination totals come from the index: the full check it was last rebuilt by.</summary>
+    public DateTime? DestinationIndexUtc { get; set; }
 
     /// <summary>Destination files and folders moved to the versions folder before the copy.</summary>
     public long VersionsArchived { get; set; }

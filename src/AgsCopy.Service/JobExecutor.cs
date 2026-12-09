@@ -1097,14 +1097,19 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         }
         if (result.DestinationTotal is { } dst)
         {
-            notes.Add(run.Label + Loc.Fl(lang, "run.total.destination", Fmt.Count(dst.Files, culture), Fmt.Bytes(dst.Bytes, culture), Fmt.Bytes(dst.Stored, culture)));
+            notes.Add(run.Label + (result.DestinationVerified
+                ? Loc.Fl(lang, "run.total.destination", Fmt.Count(dst.Files, culture), Fmt.Bytes(dst.Bytes, culture), Fmt.Bytes(dst.Stored, culture))
+                : Loc.Fl(lang, "run.total.destination.index", Fmt.Count(dst.Files, culture), Fmt.Bytes(dst.Bytes, culture), index.VerifiedUtc.ToLocalTime().ToString("g", culture))));
             if (result.DestinationOther is { Files: > 0 } other)
                 notes.Add(run.Label + Loc.Fl(lang, "run.total.other", Fmt.Count(other.Files, culture), Fmt.Bytes(other.Bytes, culture)));
             if (result.MissingFiles > 0)
                 notes.Add(run.Label + Loc.Fl(lang, "run.total.missing", Fmt.Count(result.MissingFiles, culture), Fmt.Bytes(result.MissingBytes, culture)));
             record.DestinationFiles = (record.DestinationFiles ?? 0) + dst.Files;
             record.DestinationBytes = (record.DestinationBytes ?? 0) + dst.Bytes;
-            record.DestinationStored = (record.DestinationStored ?? 0) + dst.Stored;
+            // From the index: what the files take there is not measured, and the totals are as good as the last full check.
+            if (!result.DestinationVerified)
+                record.DestinationIndexUtc = record.DestinationIndexUtc is { } earlier && earlier < index.VerifiedUtc ? earlier : index.VerifiedUtc;
+            record.DestinationStored = record.DestinationIndexUtc == null ? (record.DestinationStored ?? 0) + dst.Stored : null;
         }
         record.CompressedOriginal += result.CompressedOriginal;
         record.CompressedStored += result.CompressedStored;

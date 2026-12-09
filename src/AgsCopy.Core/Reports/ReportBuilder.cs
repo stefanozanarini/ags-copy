@@ -82,6 +82,7 @@ public static class ReportBuilder
             var missing = (r.SourceFiles ?? df) - df;
             Fact(sb, T("rep.destination"), Fmt.Count(df, c) + " " + T("rep.files"),
                 missing > 0 ? F("rep.destination.missing", Fmt.Count(missing, c), Fmt.Bytes(Math.Max(0, (r.SourceBytes ?? 0) - (r.DestinationBytes ?? 0)), c))
+                    : r.DestinationIndexUtc is { } checkedUtc ? F("rep.destination.index", Fmt.Bytes(r.DestinationBytes ?? 0, c), Fmt.DateTime(checkedUtc.ToLocalTime(), c))
                     : F("rep.destination.sub", Fmt.Bytes(r.DestinationBytes ?? 0, c), Fmt.Bytes(r.DestinationStored ?? 0, c)),
                 missing > 0 ? "bad" : null);
         }

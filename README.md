@@ -199,8 +199,10 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
     all the `.gz` files there: their size is read from the listing it makes anyway, so the total
     costs no extra request and is never estimated. NTFS compression is not counted.
   - Source and destination totals (engine runs): each report tells the files in the source and
-    their size; the full check also tells how many of them the destination holds, with their size
-    and what they take there, and the files Copy mode keeps that the source no longer has. Source
+    their size, how many of them the destination holds with their size, and the files Copy mode
+    keeps that the source no longer has. The full check reads them from the destination, with what
+    they take there; the other runs take them from the destination index (the last full check and
+    what was copied or deleted since), and the report says so with the date of that check. Source
     files missing from the destination make the run a warning and are named in the report.
 - **Progress bar** in the job list while a job runs: percentage, bytes and files done out of the
   total, and an estimate of the time left. Robocopy jobs start copying at once, without listing the

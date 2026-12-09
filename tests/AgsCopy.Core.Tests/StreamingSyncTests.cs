@@ -212,13 +212,21 @@ public sealed class StreamingSyncTests : IDisposable
         Assert.Equal(new TreeTotal(1, 3, 3), first.DestinationOther);
         Assert.Equal(0, first.MissingFiles);
 
-        // Trusting the index: the source is counted, the destination only at the full check.
+        // Trusting the index: the destination's side comes from it, with what this run wrote.
+        Write(Src, "c.bin", "1234567");
         var again = await Run(Job(compress: true));
-        Assert.Equal(3, again.SourceTotal!.Files);
-        Assert.Null(again.DestinationTotal);
+        Assert.False(again.DestinationVerified);
+        Assert.Equal(new TreeTotal(4, 20_012, 20_012), again.SourceTotal);
+        Assert.Equal(4, again.DestinationTotal!.Files);
+        Assert.Equal(20_012, again.DestinationTotal.Bytes);
+        Assert.Equal(new TreeTotal(1, 3, 3), again.DestinationOther);
+        Assert.Equal(0, again.MissingFiles);
 
         var check = await Run(Job(compress: true), now: DateTime.UtcNow.AddDays(8));
-        Assert.Equal(first.DestinationTotal, check.DestinationTotal);
+        Assert.True(check.DestinationVerified);
+        Assert.Equal(4, check.DestinationTotal!.Files);
+        Assert.Equal(20_012, check.DestinationTotal.Bytes);
+        Assert.True(check.DestinationTotal.Stored > first.DestinationTotal.Stored);
     }
 
     [Fact]

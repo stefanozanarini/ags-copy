@@ -59,12 +59,13 @@ public sealed class SyncResult
     /// <summary>The files in the source (exclusions left out), when the walk read every folder; null otherwise.</summary>
     public TreeTotal? SourceTotal { get; set; }
     /// <summary>
-    /// Full check only: the source's files the destination holds after the run (each as large as in the source,
-    /// and what it takes there), and the files the source does not have that it keeps (Copy mode). Null on other runs.
+    /// The source's files the destination holds after the run (each as large as in the source, and what it takes
+    /// there), and the files the source does not have that it keeps (Copy mode), when the walk read every folder.
+    /// Unless <see cref="DestinationVerified"/>, the destination's side comes from the index and Stored is not measured.
     /// </summary>
     public TreeTotal? DestinationTotal { get; set; }
     public TreeTotal? DestinationOther { get; set; }
-    /// <summary>The source's files the destination does not hold after a full check.</summary>
+    /// <summary>The source's files the destination does not hold after the run.</summary>
     public long MissingFiles => SourceTotal != null && DestinationTotal != null ? Math.Max(0, SourceTotal.Files - DestinationTotal.Files) : 0;
     public long MissingBytes => SourceTotal != null && DestinationTotal != null ? Math.Max(0, SourceTotal.Bytes - DestinationTotal.Bytes) : 0;
 }
@@ -345,13 +346,12 @@ public static class SyncEngine
         if (listErrors == 0 && !ct.IsCancellationRequested)
         {
             result.SourceTotal = new TreeTotal(sourceFiles, sourceBytes, sourceBytes);
-            if (verify)
-            {
-                // What the destination held of the source's files, and what this run wrote there.
-                var written = result.BytesCopied - result.CompressedOriginal + result.CompressedStored;
-                result.DestinationTotal = new TreeTotal(unchanged + result.FilesCopied, unchangedBytes + result.BytesCopied, unchangedStored + written);
-                result.DestinationOther = new TreeTotal(keptFiles, keptBytes, keptBytes);
-            }
+            // What the destination held of the source's files, and what this run wrote there: read from the
+            // destination on a full check, taken from the index otherwise (where a .gz counts as large as its
+            // source, so what the files take there is known only on a full check).
+            var written = result.BytesCopied - result.CompressedOriginal + result.CompressedStored;
+            result.DestinationTotal = new TreeTotal(unchanged + result.FilesCopied, unchangedBytes + result.BytesCopied, unchangedStored + written);
+            result.DestinationOther = new TreeTotal(keptFiles, keptBytes, keptBytes);
         }
         return result;
 
