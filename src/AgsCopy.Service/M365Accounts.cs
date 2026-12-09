@@ -185,6 +185,39 @@ public sealed class M365Accounts
     }
 
     /// <summary>"Check access": the folder can be read, and for a destination written (a file written and deleted).</summary>
+    /// <summary>An Azure VM: reachable, its disks managed ones, and the app's role on the resource group enough.</summary>
+    public PathTestResult TestAzureVm(PathTestRequest req, string? lang)
+    {
+        try
+        {
+            var location = AzureVmLocation.TryParse(req.Endpoint.Path) ?? throw new ServiceException(Loc.Tl(lang, "val.source"));
+            var arm = Arm(req.Endpoint.Account, lang);
+            var vm = arm.GetVm(location);
+            List<string> missing;
+            try
+            {
+                missing = arm.MissingActions(location);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Some tenants do not let an app read its own permissions: the backup will tell.
+                missing = [];
+            }
+            if (missing.Count > 0)
+                return new PathTestResult { Message = Loc.Fl(lang, "test.azvm.role", location.ResourceGroup, string.Join(", ", missing)) };
+            var disks = string.Join(", ", vm.Disks.Select(d => $"{d.Name} {Fmt.Bytes(d.SizeBytes, Loc.CultureOf(lang))}"));
+            return new PathTestResult { Ok = true, Message = Loc.Fl(lang, "test.azvm.ok", vm.Name, vm.Disks.Count, disks) };
+        }
+        catch (UnauthorizedAccessException e)
+        {
+            return new PathTestResult { Message = Loc.Fl(lang, "test.m365.denied", e.Message) };
+        }
+        catch (Exception e) when (e is ServiceException or MsalException || SyncEngine.IsIo(e))
+        {
+            return new PathTestResult { Message = e.Message };
+        }
+    }
+
     public PathTestResult Test(PathTestRequest req, string? lang)
     {
         try
@@ -368,7 +401,19 @@ public sealed class M365Accounts
         }
     }
 
-    private sealed class AppSource(M365Account account, M365Accounts owner, string? lang) : TokenSource
+    /// <summary>
+    /// Azure Resource Manager with an app account's certificate: the same app registration, given a role on the
+    /// VM's resource group. Only app accounts: a backup runs at night, with nobody to sign in.
+    /// </summary>
+    public AzureCompute Arm(string? accountId, string? lang)
+    {
+        var account = Find(accountId, lang);
+        if (account.Kind != M365AccessKind.App) throw new ServiceException(Loc.Fl(lang, "err.azvm.appaccount", account.Label));
+        var source = _sources.GetOrAdd(account.Id + "|arm", _ => new AppSource(account, this, lang, [AzureCompute.Scope]));
+        return new AzureCompute(new GraphApi(source.Get));
+    }
+
+    private sealed class AppSource(M365Account account, M365Accounts owner, string? lang, string[]? scopes = null) : TokenSource
     {
         private readonly Lazy<IConfidentialClientApplication> _app =
             new(() => M365.AppClient(account.TenantId, account.ClientId, Certificate(account.CertificateThumbprint ?? "", lang)));
@@ -377,7 +422,7 @@ public sealed class M365Accounts
         {
             try
             {
-                return (await _app.Value.AcquireTokenForClient(M365.AppScopes).ExecuteAsync(ct)).AccessToken;
+                return (await _app.Value.AcquireTokenForClient(scopes ?? M365.AppScopes).ExecuteAsync(ct)).AccessToken;
             }
             catch (MsalServiceException e) when (e.StatusCode is >= 400 and < 500)
             {

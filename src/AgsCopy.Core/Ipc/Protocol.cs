@@ -38,6 +38,11 @@ public static class Commands
     public const string RestoreStart = "restore.start";
     public const string RestoreStatus = "restore.status";
     public const string RestoreCancel = "restore.cancel";
+    /// <summary>Azure VM jobs: the points kept on the destination.</summary>
+    public const string VmPoints = "vm.points";
+    /// <summary>Azure VM jobs: mounts a point's disks read-only, to take files from them.</summary>
+    public const string VmMount = "vm.mount";
+    public const string VmUnmount = "vm.unmount";
     /// <summary>Starts the runs a crash cut short (the watchdog asks at every check); returns how many.</summary>
     public const string ResumeJobs = "jobs.resume";
     /// <summary>What a running job is doing right now: its phase, its processes, the latest lines.</summary>
@@ -121,6 +126,37 @@ public sealed class PathListResult
     public List<PathEntry> Entries { get; set; } = [];
     /// <summary>Items in the folder; more than Entries when the listing was cut.</summary>
     public int Total { get; set; }
+}
+
+public sealed class VmPointInfo
+{
+    public DateTime Utc { get; set; }
+    public string Kind { get; set; } = "";
+    public string Week { get; set; } = "";
+    public long BytesChanged { get; set; }
+}
+
+public sealed class VmPointsResponse
+{
+    public List<VmPointInfo> Points { get; set; } = [];
+
+    /// <summary>What is mounted now for the job: the point and its drives.</summary>
+    public VmMountResult? Mounted { get; set; }
+}
+
+public sealed class VmMountRequest
+{
+    public Guid Id { get; set; }
+    public DateTime Utc { get; set; }
+}
+
+public sealed class VmMountResult
+{
+    public DateTime Utc { get; set; }
+
+    /// <summary>The drives the VM's volumes got ("F:"), read-only.</summary>
+    public List<string> Drives { get; set; } = [];
+    public string Message { get; set; } = "";
 }
 
 public sealed class RestorePointsRequest

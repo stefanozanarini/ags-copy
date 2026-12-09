@@ -185,6 +185,32 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
     notebooks are left alone. SharePoint may rewrite Office documents' properties on upload, which
     changes their size: without compression those documents may be copied again when the
     destination is read in full.
+- **Azure VMs** as a source (*Azure VM…* in a source's window): an offline copy of a VM's managed disks
+  on a disk or share, with its history there too, next to Azure Backup rather than instead of it.
+  - Each run takes an incremental snapshot of every disk in the VM's resource group, asks Azure which
+    ranges changed since the previous snapshot, and downloads only those (in parallel, each range
+    checked against the MD5 Azure sends). The first run downloads what the disks hold. The VM and its
+    disks are only read; the job's own snapshots are the only thing written in Azure, and all but the
+    last one (the base of the next run) are deleted.
+  - In the destination, `<vm>\week-<date>\` holds one fixed `.vhd` per disk, always the latest point of the
+    week, mountable as it is, and uploadable to Azure as a disk. Before a block is overwritten its old
+    content goes to the run's reverse delta (`points\<stamp>.<disk>.rdelta`), flushed first: a run cut
+    short is undone at the next one, and every point of the week can be rebuilt.
+  - Every 7 days a new week starts with a synthetic full: last week's `.vhd` is copied on the destination,
+    not downloaded again, and every 4 MiB block of the copy is checked against the SHA-256 recorded when
+    it was written (`<disk>.vhd.blocks`); a block that does not match is downloaded again. *Run now with
+    a full check* starts a new week at once. Weeks go whole once their last point is older than the
+    job's retention (days, the versions setting), so 18 days keeps about three weeks.
+  - **Single files**: *Restore* on a VM job lists the points; *Mount* attaches the disks of a point
+    read-only with drive letters (the week's `.vhd` for its latest point, a differencing `.vhd` written in
+    `ProgramData\AGS-Copy\vm-restore` for an earlier one) and *Open* shows them in Explorer. They are
+    dismounted with the window, or when the service stops; a backup of the job waits for that.
+  - Access: an app account (certificate) of the account list, the same Entra app as Microsoft 365.
+    `installer\register-m365-app.ps1 -AppOnly -AzureVm -Subscription <id> -ResourceGroups <rg>` creates
+    the role *AGS-Copy VM backup* (read VMs and disks; create, read, open and delete snapshots) and
+    gives it to the app on those resource groups. The access check says which actions are missing.
+  - Downloads from Azure are billed as egress: the first run moves the used size of the disks, the
+    following ones what changed. Snapshots are crash-consistent (as after a power cut), disk by disk.
 - **Compression** (option, per job), of the files worth it: photos, videos, archives, PDFs and
   Office documents, already compressed, are left as they are (`Compression.cs`).
   - NTFS destination (local disk or Windows share): robocopy copies as usual, then the copies
