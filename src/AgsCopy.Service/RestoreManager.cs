@@ -14,7 +14,7 @@ namespace AgsCopy.Service;
 /// into the folder the user picked, which may be neither inside the job's source (read-only, always)
 /// nor inside the backup.
 /// </summary>
-public sealed class RestoreManager(JobStore store, M365Accounts m365, ILogger<RestoreManager> log)
+public sealed class RestoreManager(JobStore store, M365Accounts m365, NetworkAccounts network, ILogger<RestoreManager> log)
 {
     private sealed class Operation
     {
@@ -54,7 +54,7 @@ public sealed class RestoreManager(JobStore store, M365Accounts m365, ILogger<Re
         if (d.IsSftp) return new Backup(View(job, Sftp.Open(d, null, lang)), []);
         // Restoring only reads the backup.
         if (d.IsM365) return new Backup(View(job, m365.OpenSource(d, lang)), []);
-        var leases = JobExecutor.Connect(new CopyJob { Destination = d, Source = new JobEndpoint() }, null, lang);
+        var leases = JobExecutor.Connect(new CopyJob { Destination = network.Apply(d, lang), Source = new JobEndpoint() }, null, lang);
         return new Backup(View(job, new LocalSource(PathUtil.NormalizeDir(d.Path))), leases);
     }
 

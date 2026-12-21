@@ -61,6 +61,25 @@ public sealed class JobStore
         return Json.Clone(job);
     }
 
+    /// <summary>
+    /// Changes saved jobs in place (passwords as they are, not encrypted again). When it changes anything, the
+    /// jobs file as it was is kept next to it with <paramref name="backupSuffix"/>, once.
+    /// </summary>
+    public void Rewrite(Func<List<CopyJob>, bool> change, string backupSuffix)
+    {
+        lock (_lock)
+        {
+            var copy = _jobs.Select(Json.Clone).ToList();
+            if (!change(copy)) return;
+            var backup = AppPaths.JobsFile + backupSuffix;
+            if (File.Exists(AppPaths.JobsFile) && !File.Exists(backup)) File.Copy(AppPaths.JobsFile, backup);
+            _jobs.Clear();
+            _jobs.AddRange(copy);
+            Persist();
+        }
+        foreach (var j in _jobs.ToList()) Changed?.Invoke(j.Id);
+    }
+
     public bool Delete(Guid id)
     {
         bool removed;
@@ -95,6 +114,8 @@ public sealed class JobStore
     private static StoredCredential? Protect(JobEndpoint endpoint, JobEndpoint? stored, string? lang)
     {
         var c = endpoint.Credential;
+        // A share with a network account: the account has the password.
+        if (endpoint.IsNetwork && !string.IsNullOrEmpty(endpoint.Account)) return null;
         if (c == null || string.IsNullOrWhiteSpace(c.UserName) || !endpoint.IsRemote) return null;
 
         var result = new StoredCredential { UserName = c.UserName.Trim() };

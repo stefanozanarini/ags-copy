@@ -121,7 +121,8 @@ public static class JobDescriber
                 return;
             }
             if (!e.IsNetwork) return;
-            if (e.HasCredential) Add(SummaryLevel.Info, key, e.Credential!.UserName);
+            if (!string.IsNullOrEmpty(e.Account)) Add(SummaryLevel.Info, key, accounts?.TryGetValue(e.Account, out var n) == true ? n : "?");
+            else if (e.HasCredential) Add(SummaryLevel.Info, key, e.Credential!.UserName);
             else Add(SummaryLevel.Info, key + ".none");
         }
     }

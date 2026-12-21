@@ -31,9 +31,18 @@ public partial class EndpointWindow : Window
         HintText.Text = Loc.T(isDestination ? "destination.hint" : "source.hint");
         FolderPanel.Visibility = showFolder ? Visibility.Visible : Visibility.Collapsed;
         // The password box cannot be bound: show what was typed for this endpoint in this session.
-        Loaded += (_, _) =>
+        Loaded += async (_, _) =>
         {
             if (Ui.FindChild<PasswordBox>(Editor) is { } box) box.Password = ep.Password;
+            try
+            {
+                await NetworkSession.RefreshAsync();
+                ep.AccountsChanged();
+            }
+            catch (Exception)
+            {
+                // The menu then offers the service's own account and a typed one.
+            }
         };
     }
 
@@ -60,6 +69,15 @@ public partial class EndpointWindow : Window
         var w = new M365Window(_ep.M365Account, _isDestination) { Owner = this };
         if (w.ShowDialog() != true || w.Choice is not { } c || w.AccountId == null) return;
         _ep.SetM365(w.AccountId, c.DriveId ?? c.Id, c.DriveName, c.Path ?? "");
+    }
+
+    /// <summary>The network accounts: add or change one, and pick it for this share.</summary>
+    private void NetworkAccounts_Click(object sender, RoutedEventArgs e)
+    {
+        var w = new NetworkAccountsWindow(_ep.NetworkAccount, choose: true) { Owner = this };
+        var chosen = w.ShowDialog() == true ? w.Chosen : null;
+        _ep.AccountsChanged();
+        if (chosen != null) _ep.NetworkChoice = chosen;
     }
 
     private void Password_Changed(object sender, RoutedEventArgs e)

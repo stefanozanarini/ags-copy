@@ -261,6 +261,50 @@ finally {
     Remove-SmbShare -Name 'agse2e' -Force -ErrorAction SilentlyContinue
 }
 
+Step 'Share passwords become network accounts, changed once for every job'
+$acctDir = "$work\acctshare"
+New-Item -ItemType Directory -Force $acctDir | Out-Null
+[System.IO.File]::WriteAllText("$acctDir\s.txt", 'with an account')
+function NewPassword { 'E2e-' + [guid]::NewGuid().ToString('N').Substring(0, 16) + '!a' }
+$pw1 = NewPassword
+New-LocalUser -Name 'agse2eacct' -Password (ConvertTo-SecureString $pw1 -AsPlainText -Force) -PasswordNeverExpires | Out-Null
+icacls $acctDir /grant 'agse2eacct:(OI)(CI)M' | Out-Null
+# 127.0.0.1, not localhost: Windows keeps one identity per server name, and localhost was reached without one.
+New-SmbShare -Name 'agsacct' -Path $acctDir -FullAccess 'agse2eacct' | Out-Null
+try {
+    # Saved as before network accounts: user and password in the source itself.
+    $ajob = Call 'jobs.save' @{
+        name = 'e2e-account'
+        source = @{ path = '\\127.0.0.1\agsacct'; credential = @{ userName = "$env:COMPUTERNAME\agse2eacct"; password = $pw1 } }
+        destination = @{ path = "$work\acctcopy" }
+        options = @{ autoTune = $true }
+    }
+    Restart-Service 'AGS-Copy' -Force
+    WaitFor { (Call 'status') -ne $null } 120 'the service after its restart' | Out-Null
+    $acct = @(Call 'net.accounts') | Where-Object { $_.userName -like '*agse2eacct' }
+    Check ($null -ne $acct -and $acct.folders -eq 1) 'at start the job''s user and password became a network account'
+    $saved = Call 'jobs.get' @{ id = $ajob.id }
+    Check ($saved.source.account -eq $acct.id -and $null -eq $saved.source.credential) 'the job points to the account, with no password of its own'
+    Check (Test-Path "$env:ProgramData\AGS-Copy\jobs.json.pre-network-accounts") 'jobs file kept as it was before'
+    $run = RunJob $ajob.id
+    Check ($run.outcome -eq 'Success' -and (Text "$work\acctcopy\s.txt") -eq 'with an account') "run with the network account: $($run.outcome): $($run.message)"
+
+    # The password changes on the server: once in the account, and the job goes on.
+    $pw2 = NewPassword
+    Set-LocalUser -Name 'agse2eacct' -Password (ConvertTo-SecureString $pw2 -AsPlainText -Force)
+    Call 'net.save' @{ account = @{ id = $acct.id; name = 'e2e'; userName = $acct.userName }; password = $pw2 } | Out-Null
+    [System.IO.File]::WriteAllText("$acctDir\t.txt", 'after the new password')
+    $run = RunJob $ajob.id
+    Check ($run.outcome -eq 'Success' -and (Text "$work\acctcopy\t.txt") -eq 'after the new password') "run after the password changed in the account: $($run.outcome): $($run.message)"
+    $test = Call 'net.test' @{ id = $acct.id }
+    Check (@($test.lines).Count -eq 1 -and $test.lines[0].ok) "the account's check connects its share: $($test.lines | ConvertTo-Json -Compress)"
+    Check (-not (Call 'net.delete' @{ id = $acct.id } -AllowError).ok) 'an account in use cannot be deleted'
+}
+finally {
+    Remove-SmbShare -Name 'agsacct' -Force -ErrorAction SilentlyContinue
+    Remove-LocalUser -Name 'agse2eacct' -ErrorAction SilentlyContinue
+}
+
 Step 'The configuration window shows every page and window'
 $selftestLog = "$work\selftest.log"
 $gui = Start-Process "$env:ProgramFiles\AGS-Copy\AGS-Copy.exe" -ArgumentList "--selftest `"$selftestLog`"" -PassThru

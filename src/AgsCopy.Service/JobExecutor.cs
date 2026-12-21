@@ -164,7 +164,8 @@ public sealed class RunningJob
 }
 
 /// <summary>Runs, previews and checks jobs.</summary>
-public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStore reports, ServiceSettings settings, M365Accounts m365, ILogger<JobExecutor> log) : IHostedService
+public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStore reports, ServiceSettings settings, M365Accounts m365, NetworkAccounts network,
+    ILogger<JobExecutor> log) : IHostedService
 {
     private const int MaxExtraEntriesCounted = 200_000;
     private const long MaxLogBytes = 4 * 1024 * 1024;
@@ -201,6 +202,14 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
 
     public Task StartAsync(CancellationToken ct)
     {
+        try
+        {
+            network.Migrate(store);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            log.LogError(e, "Credentials of the jobs not moved to network accounts");
+        }
         ShadowCopy.CleanupLeftovers(log);
         lock (_interruptionsLock)
         {
@@ -272,7 +281,6 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
 
     private async Task RunAsync(CopyJob job, RunningJob rj)
     {
-        job = job.WithSharedAccounts();
         var record = rj.Record;
         var ct = rj.Cancel.Token;
         var lang = settings.Language;
@@ -295,6 +303,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         using var walks = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
+            // The network accounts' passwords, and the account of a server's other folders for those without one.
+            job = network.Apply(job, lang).WithSharedAccounts();
             rj.SetPhase("activity.phase.connect");
             leases.AddRange(await ConnectWaitingAsync(job, rj, notes, lang, ct));
             if (record.Trigger == RunTrigger.Verify)
@@ -1293,6 +1303,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     /// </summary>
     public async Task<PreviewResult> PreviewAsync(CopyJob job, CopyJob? stored, string? lang, CancellationToken ct)
     {
+        job = network.Apply(job, lang);
+        stored = stored == null ? null : network.Apply(stored, lang);
         var sw = Stopwatch.StartNew();
         PreviewResult? total = null;
         var leases = new List<NetworkShare.Lease>();
@@ -1451,6 +1463,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     /// <summary>One folder level of a source or destination, for the layout preview. Only reads.</summary>
     public PathListResult ListPath(PathListRequest req, CopyJob? stored, string? lang)
     {
+        req.Endpoint = network.Apply(req.Endpoint, lang);
+        stored = stored == null ? null : network.Apply(stored, lang);
         if (req.Endpoint.IsSftp) return ListSftp(req, stored, lang);
         if (req.Endpoint.IsM365) return m365.ListPath(req, MaxListed, lang);
         var root = PathUtil.NormalizeDir(req.Endpoint.Path);
@@ -1569,6 +1583,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
 
     public PathTestResult TestPath(PathTestRequest req, CopyJob? stored, string? lang)
     {
+        req.Endpoint = network.Apply(req.Endpoint, lang);
+        stored = stored == null ? null : network.Apply(stored, lang);
         if (req.Endpoint.IsSftp) return TestSftp(req, stored, lang);
         if (req.Endpoint.IsM365) return m365.Test(req, lang);
         var path = PathUtil.NormalizeDir(req.Endpoint.Path);

@@ -155,7 +155,10 @@ public sealed class JobEndpoint
     /// <summary>For SFTP: the server's host key fingerprint ("SHA256:..."), recorded by the access check.</summary>
     public string? HostKey { get; set; }
 
-    /// <summary>Microsoft 365: the account of the service's account store the folder is read and written with.</summary>
+    /// <summary>
+    /// The account of one of the service's stores the folder is reached with: a Microsoft 365 account, or for
+    /// a Windows share a network account (then <see cref="Credential"/> stays empty).
+    /// </summary>
     public string? Account { get; set; }
 
     /// <summary>Microsoft 365: the OneDrive or library as the folder picker showed it ("Finance · Documents"), for people.</summary>

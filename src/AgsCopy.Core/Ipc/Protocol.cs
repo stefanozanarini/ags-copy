@@ -49,6 +49,11 @@ public static class Commands
     public const string M365Save = "m365.save";
     public const string M365Delete = "m365.delete";
     public const string M365Browse = "m365.browse";
+    /// <summary>Accounts for Windows shares: list (with where each is used), add or change, remove, check against its servers.</summary>
+    public const string NetAccounts = "net.accounts";
+    public const string NetSave = "net.save";
+    public const string NetDelete = "net.delete";
+    public const string NetTest = "net.test";
 
     public static bool IsReadOnly(string command) => command is Status or ListJobs or History;
 }

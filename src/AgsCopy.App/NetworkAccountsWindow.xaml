@@ -1,0 +1,66 @@
+<Window x:Class="AgsCopy.App.NetworkAccountsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="clr-namespace:AgsCopy.App"
+        Style="{StaticResource AppWindow}"
+        Title="{l:T net.title}"
+        Width="820" Height="600" MinWidth="640" MinHeight="420"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="16,10">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="UseButton" Content="{l:T net.use}" Style="{StaticResource PrimaryButton}" Click="Use_Click" Visibility="Collapsed" />
+                <Button x:Name="CloseButton" Content="{l:T net.close}" IsCancel="True" Click="Close_Click" />
+            </StackPanel>
+        </Border>
+        <Grid Margin="24,18">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="320" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.ColumnSpan="3">
+                <TextBlock Text="{l:T net.title}" Style="{StaticResource SectionTitle}" />
+                <TextBlock Text="{l:T net.hint}" Style="{StaticResource Hint}" />
+            </StackPanel>
+
+            <DataGrid x:Name="Grid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column"
+                      SelectionChanged="Grid_SelectionChanged" MouseDoubleClick="Grid_MouseDoubleClick">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="{l:T net.col.name}" Binding="{Binding Name}" Width="*" />
+                    <DataGridTextColumn Header="{l:T net.col.user}" Binding="{Binding UserName}" Width="*" />
+                    <DataGridTextColumn Header="{l:T net.col.used}" Binding="{Binding Used}" Width="*" />
+                </DataGrid.Columns>
+            </DataGrid>
+
+            <StackPanel Grid.Row="1" Grid.Column="2">
+                <Border Style="{StaticResource Card}" Background="{StaticResource AccentLight}" BorderBrush="{StaticResource Accent}" Margin="0">
+                    <StackPanel>
+                        <TextBlock x:Name="EditTitle" FontWeight="SemiBold" />
+                        <TextBlock Text="{l:T net.name}" Style="{StaticResource FieldLabel}" />
+                        <TextBox x:Name="NameBox" />
+                        <TextBlock Text="{l:T net.name.hint}" Style="{StaticResource Hint}" />
+                        <TextBlock Text="{l:T endpoint.user}" Style="{StaticResource FieldLabel}" />
+                        <TextBox x:Name="UserBox" />
+                        <TextBlock Text="{l:T endpoint.password}" Style="{StaticResource FieldLabel}" />
+                        <PasswordBox x:Name="PasswordBox" />
+                        <TextBlock x:Name="PasswordHint" Style="{StaticResource Hint}" />
+                        <WrapPanel Margin="0,8,0,0">
+                            <Button x:Name="SaveButton" Content="{l:T net.save}" Style="{StaticResource PrimaryButton}" Click="Save_Click" />
+                            <Button Content="{l:T net.new}" Click="New_Click" />
+                        </WrapPanel>
+                        <WrapPanel Margin="0,6,0,0">
+                            <Button x:Name="TestButton" Content="{l:T net.test}" Click="Test_Click" />
+                            <Button x:Name="DeleteButton" Content="{l:T net.delete}" Click="Delete_Click" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+                <TextBlock x:Name="Result" TextWrapping="Wrap" Margin="0,10,0,0" />
+            </StackPanel>
+        </Grid>
+    </DockPanel>
+</Window>

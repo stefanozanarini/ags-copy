@@ -230,6 +230,16 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
   with `WNetAddConnection2` and needs no mapped drive. Passwords are encrypted with DPAPI and
   bound to the service account: they never leave the service, and the GUI only learns that one
   is stored.
+  **Network accounts** (toolbar *Network accounts…*, or the folder's *Account* menu) keep a user
+  and password once for every job: a share chooses one of them, the service's own account, or a
+  user and password typed for that folder only. A password changed in the account serves every
+  job that uses it at once (the window asks, naming them); *Check* connects each share that uses
+  the account; an account in use cannot be deleted. The list says which jobs and how many
+  folders use each account. Upgrading from an earlier version moves the users and passwords
+  typed in the jobs' shares to accounts by themselves, one per user and password (a user found
+  with two passwords gets two accounts, the second named "user (2)"), and keeps the jobs file as
+  it was in `jobs.json.pre-network-accounts`. Accounts live in
+  `%ProgramData%\AGS-Copy\network-accounts.json`, passwords encrypted as above.
   Each source has its own account. Windows allows one user per server in a session, so a job that
   would reach two shares of the same server, or a source and the destination, with different
   users is refused when saved (it would fail with error 1219). The server's name and its IP

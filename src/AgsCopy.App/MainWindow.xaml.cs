@@ -281,6 +281,7 @@ public partial class MainWindow : Window
                      new RestoreWindow(job.Id, job.Name),
                      new HistoryWindow(job.Id, job.Name),
                      new ActivityWindow(job.Id, job.Name),
+                     new NetworkAccountsWindow(null, choose: true),
                  })
         {
             w.Owner = this;
@@ -383,6 +384,8 @@ public partial class MainWindow : Window
             Ui.Error(this, ex);
         }
     }
+
+    private void NetworkAccounts_Click(object sender, RoutedEventArgs e) => new NetworkAccountsWindow(null, choose: false) { Owner = this }.ShowDialog();
 
     private async void Pause_Click(object sender, RoutedEventArgs e) =>
         await CallAsync(Commands.PauseScheduler, new BoolRequest { Value = PauseButton.IsChecked == true });

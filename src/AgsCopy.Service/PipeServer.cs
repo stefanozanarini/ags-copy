@@ -23,6 +23,7 @@ public sealed class PipeServer(
     Scheduler scheduler,
     RestoreManager restore,
     M365Accounts m365,
+    NetworkAccounts network,
     ILogger<PipeServer> log) : BackgroundService
 {
     private static readonly string Version =
@@ -143,7 +144,8 @@ public sealed class PipeServer(
             case Commands.SaveJob:
             {
                 var job = P<CopyJob>();
-                var errors = JobValidator.Validate(job, lang);
+                // Checked with the network accounts' users in place, as the run will connect.
+                var errors = JobValidator.Validate(network.Apply(job, lang), lang);
                 errors.AddRange(m365.Check(job, lang));
                 if (errors.Count > 0) throw new ServiceException(string.Join(Environment.NewLine, errors));
                 return JobStore.Sanitize(store.Save(job, lang));
@@ -250,6 +252,22 @@ public sealed class PipeServer(
             {
                 var r = P<M365BrowseRequest>();
                 return await Task.Run(() => m365.Browse(r, lang), ct);
+            }
+
+            case Commands.NetAccounts:
+                return network.List(store.All());
+
+            case Commands.NetSave:
+                return network.Save(P<NetworkAccountSave>(), store.All(), lang);
+
+            case Commands.NetDelete:
+                network.Delete(P<NetworkAccountRequest>().Id, store.All(), lang);
+                return null;
+
+            case Commands.NetTest:
+            {
+                var r = P<NetworkAccountRequest>();
+                return await Task.Run(() => network.Test(r.Id, store.All(), lang), ct);
             }
 
             case Commands.PauseScheduler:

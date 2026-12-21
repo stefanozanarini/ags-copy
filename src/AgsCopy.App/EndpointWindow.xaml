@@ -48,7 +48,19 @@
                                    Visibility="{Binding IsLocal, Converter={StaticResource BoolToVis}}" />
                         <TextBlock Text="{l:T endpoint.sftp.hint}" Style="{StaticResource Hint}"
                                    Visibility="{Binding IsSftp, Converter={StaticResource BoolToVis}}" />
-                        <Grid IsEnabled="{Binding IsRemote}">
+
+                        <!-- A share: one of the service's network accounts, the service's own, or a user typed here. -->
+                        <StackPanel Visibility="{Binding IsNetwork, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="{l:T endpoint.netaccount}" Style="{StaticResource FieldLabel}" />
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="{l:T endpoint.netaccount.manage}" Click="NetworkAccounts_Click" Margin="6,0,0,0" />
+                                <ComboBox ItemsSource="{Binding NetworkChoices}" DisplayMemberPath="Text" SelectedValuePath="Id"
+                                          SelectedValue="{Binding NetworkChoice}" />
+                            </DockPanel>
+                            <TextBlock Text="{l:T endpoint.netaccount.hint}" Style="{StaticResource Hint}" />
+                        </StackPanel>
+
+                        <Grid IsEnabled="{Binding IsRemote}" Visibility="{Binding UsesTypedAccount, Converter={StaticResource BoolToVis}}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="12" />
@@ -64,7 +76,7 @@
                             </StackPanel>
                         </Grid>
                         <TextBlock Text="{l:T endpoint.password.stored}" Style="{StaticResource Hint}"
-                                   Visibility="{Binding HasStoredPassword, Converter={StaticResource BoolToVis}}" />
+                                   Visibility="{Binding ShowsStoredPassword, Converter={StaticResource BoolToVis}}" />
 
                         <!-- SFTP: private key instead of (or with, as passphrase) the password, and the server's fingerprint. -->
                         <StackPanel Visibility="{Binding IsSftp, Converter={StaticResource BoolToVis}}">

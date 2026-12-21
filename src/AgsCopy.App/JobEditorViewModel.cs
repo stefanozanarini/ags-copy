@@ -38,6 +38,9 @@ public sealed class EndpointViewModel : ObservableObject
         _hostKey = e.HostKey;
         _originalServer = SftpLocation.TryParse(e.Path);
         _m365Account = e.Account;
+        // A share's account is a network account, else typed here (an older job's), else the service's own.
+        _netAccount = PathUtil.IsUnc(e.Path) && !string.IsNullOrEmpty(e.Account) ? e.Account : null;
+        _inline = _netAccount == null && _userName.Length > 0;
         _driveName = e.DriveName;
         _driveId = M365Location.TryParse(e.Path)?.DriveId;
     }
@@ -49,6 +52,8 @@ public sealed class EndpointViewModel : ObservableObject
         {
             if (!Set(ref _path, value)) return;
             OnPropertyChanged(nameof(IsNetwork));
+            OnPropertyChanged(nameof(UsesTypedAccount));
+            OnPropertyChanged(nameof(ShowsStoredPassword));
             OnPropertyChanged(nameof(IsSftp));
             OnPropertyChanged(nameof(IsM365));
             OnPropertyChanged(nameof(IsNotM365));
@@ -92,6 +97,8 @@ public sealed class EndpointViewModel : ObservableObject
         c._privateKey = _privateKey;
         c._folder = _folder;
         c._m365Account = _m365Account;
+        c._netAccount = _netAccount;
+        c._inline = _inline;
         c._driveName = _driveName;
         c._driveId = _driveId;
         return c;
@@ -100,9 +107,60 @@ public sealed class EndpointViewModel : ObservableObject
     /// <summary>The account column of the lists.</summary>
     public string AccountText => IsM365 ? M365Session.Name(_m365Account) ?? Loc.T("endpoint.m365.noaccount")
         : !IsRemote ? Loc.T("endpoint.account.local")
-        : _userName.Trim().Length == 0 && IsNetwork && _sharedAccount != null ? Loc.F("endpoint.account.shared", _sharedAccount)
-        : _userName.Trim().Length == 0 ? Loc.T("endpoint.account.service")
+        : IsNetwork && _netAccount != null ? NetworkSession.Name(_netAccount) ?? Loc.T("net.account.unknown")
+        : IsNetwork && !HasOwnAccount && _sharedAccount != null ? Loc.F("endpoint.account.shared", _sharedAccount)
+        : !HasOwnAccount ? Loc.T("endpoint.account.service")
         : _userName.Trim();
+
+    private string? _netAccount;
+    private bool _inline;
+    private List<NetworkChoice> _netChoices = [];
+
+    /// <summary>Network account of the service the share is reached with; null for typed credentials or none.</summary>
+    public string? NetworkAccount => IsNetwork ? _netAccount : null;
+
+    /// <summary>A user to connect with: a network account, or one typed here.</summary>
+    public bool HasOwnAccount => IsNetwork && _netAccount != null || (!IsNetwork || _inline) && _userName.Trim().Length > 0;
+
+    /// <summary>The account menu of a share: none (the service's own), the network accounts, or a user typed here.</summary>
+    public IReadOnlyList<NetworkChoice> NetworkChoices
+    {
+        get
+        {
+            if (_netChoices.Count == 0) _netChoices = BuildChoices();
+            return _netChoices;
+        }
+    }
+
+    private List<NetworkChoice> BuildChoices() =>
+    [
+        new("", Loc.T("endpoint.account.service")),
+        .. NetworkSession.Accounts.OrderBy(a => a.Label, StringComparer.CurrentCultureIgnoreCase).Select(a => new NetworkChoice(a.Id, a.Label)),
+        .. _netAccount != null && NetworkSession.Name(_netAccount) == null ? [new NetworkChoice(_netAccount, Loc.T("net.account.unknown"))] : Array.Empty<NetworkChoice>(),
+        new("*", Loc.T("endpoint.netaccount.typed")),
+    ];
+
+    public string NetworkChoice
+    {
+        get => _netAccount ?? (_inline ? "*" : "");
+        set
+        {
+            if (value == NetworkChoice) return;
+            _netAccount = value is "" or "*" ? null : value;
+            _inline = value == "*";
+            if (!_inline) Password = "";
+            OnPropertyChanged(nameof(NetworkChoice));
+            OnPropertyChanged(nameof(UsesTypedAccount));
+            OnPropertyChanged(nameof(ShowsStoredPassword));
+            OnPropertyChanged(nameof(AccountText));
+            TestResult = "";
+        }
+    }
+
+    /// <summary>User and password fields: SFTP always, a share only when its account is typed here.</summary>
+    public bool UsesTypedAccount => !IsNetwork || _inline;
+
+    public bool ShowsStoredPassword => HasStoredPassword && UsesTypedAccount;
 
     private string? _sharedAccount;
 
@@ -152,8 +210,13 @@ public sealed class EndpointViewModel : ObservableObject
     /// <summary>The account names were read again.</summary>
     public void AccountsChanged()
     {
+        var choice = NetworkChoice;
+        _netChoices = BuildChoices();
+        OnPropertyChanged(nameof(NetworkChoices));
+        OnPropertyChanged(nameof(NetworkChoice));
         OnPropertyChanged(nameof(AccountText));
         OnPropertyChanged(nameof(M365Text));
+        if (choice != NetworkChoice) OnPropertyChanged(nameof(NetworkChoice));
     }
 
     /// <summary>SFTP: fingerprint of the server's key, recorded by the access check and required by runs.</summary>
@@ -279,7 +342,12 @@ public sealed class EndpointViewModel : ObservableObject
             e.DriveName = M365Location.TryParse(_path)?.DriveId == _driveId ? _driveName : null;
             return e;
         }
-        if (IsRemote && !string.IsNullOrWhiteSpace(_userName))
+        if (IsNetwork && _netAccount != null)
+        {
+            e.Account = _netAccount;
+            return e;
+        }
+        if (IsRemote && (!IsNetwork || _inline) && !string.IsNullOrWhiteSpace(_userName))
         {
             e.Credential = new StoredCredential
             {
@@ -296,6 +364,9 @@ public sealed class EndpointViewModel : ObservableObject
         return e;
     }
 }
+
+/// <summary>An entry of a share's account menu: "" the service's own, "*" typed here, else a network account's id.</summary>
+public sealed record NetworkChoice(string Id, string Text);
 
 public sealed class DayOption(DayOfWeek day, bool selected) : ObservableObject
 {
@@ -393,6 +464,23 @@ public sealed class JobEditorViewModel : ObservableObject
         Steps = ["page.endpoints", "page.options", "page.schedule", "page.summary"];
         _baseline = System.Text.Json.JsonSerializer.Serialize(ToJob(), Json.Options);
         if (job.Sources.Concat(job.Destinations).Any(e => e.IsM365)) _ = LoadM365NamesAsync();
+        if (job.Sources.Concat(job.Destinations).Any(e => e.IsNetwork && !string.IsNullOrEmpty(e.Account))) _ = LoadNetworkNamesAsync();
+    }
+
+    /// <summary>The names of the network accounts the shares use, for the lists and the summary.</summary>
+    private async Task LoadNetworkNamesAsync()
+    {
+        try
+        {
+            await NetworkSession.RefreshAsync();
+        }
+        catch (Exception)
+        {
+            return;
+        }
+        foreach (var e in Sources.Concat(Destinations)) e.AccountsChanged();
+        UpdateSharedAccounts();
+        RefreshSummary();
     }
 
     /// <summary>The names of the Microsoft 365 accounts the endpoints use, for the lists and the summary.</summary>
@@ -478,9 +566,9 @@ public sealed class JobEditorViewModel : ObservableObject
         var all = Sources.Concat(Destinations).ToList();
         foreach (var e in all)
         {
-            var server = e.IsNetwork && e.UserName.Trim().Length == 0 ? PathUtil.Server(e.Path) : null;
-            e.SharedAccount = server == null ? null : all.FirstOrDefault(o => !ReferenceEquals(o, e) && o.IsNetwork && o.UserName.Trim().Length > 0
-                && string.Equals(PathUtil.Server(o.Path), server, StringComparison.OrdinalIgnoreCase))?.UserName.Trim();
+            var server = e.IsNetwork && !e.HasOwnAccount ? PathUtil.Server(e.Path) : null;
+            e.SharedAccount = server == null ? null : all.FirstOrDefault(o => !ReferenceEquals(o, e) && o.IsNetwork && o.HasOwnAccount
+                && string.Equals(PathUtil.Server(o.Path), server, StringComparison.OrdinalIgnoreCase))?.AccountText;
         }
     }
 
@@ -704,7 +792,8 @@ public sealed class JobEditorViewModel : ObservableObject
     {
         var job = ToJob();
         SummaryLines.Clear();
-        foreach (var l in JobDescriber.Describe(job, M365Session.Names)) SummaryLines.Add(l);
+        var names = M365Session.Names.Concat(NetworkSession.Names).ToDictionary(n => n.Key, n => n.Value);
+        foreach (var l in JobDescriber.Describe(job, names)) SummaryLines.Add(l);
         var errors = JobValidator.Validate(job).Where(e => e != Loc.T("val.confirm"));
         Errors = string.Join(Environment.NewLine, errors);
     }

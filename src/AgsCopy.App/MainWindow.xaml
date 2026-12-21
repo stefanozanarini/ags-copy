@@ -59,6 +59,7 @@
                 <Button x:Name="ReportButton" Content="{l:T main.report}" Click="Report_Click" />
                 <Separator Margin="6,0,12,0" />
                 <ToggleButton x:Name="PauseButton" Content="{l:T main.pause}" Padding="12,5" Click="Pause_Click" />
+                <Button Content="{l:T main.netaccounts}" Click="NetworkAccounts_Click" />
             </WrapPanel>
         </Border>
 
