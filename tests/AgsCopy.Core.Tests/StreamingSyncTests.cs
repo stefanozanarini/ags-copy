@@ -263,7 +263,8 @@ public sealed class StreamingSyncTests : IDisposable
         var r = await Run(Job(), retries: 5, log: log, target: () => new FullTarget(Dst, null, 112, writesBeforeFull: 5));
         Assert.True(r.DestinationFull);
         Assert.Null(r.DestinationFree);
-        Assert.Equal(5, r.FilesCopied);
+        // Copies still under way when another thread finds the destination full stop with the run.
+        Assert.InRange(r.FilesCopied, 1, 5);
         Assert.InRange(r.FilesFailed, 1, 3); // one per copy thread at most
         Assert.DoesNotContain(log, l => l.StartsWith("Retry"));
         Assert.Contains(log, l => l.StartsWith("Destination full"));

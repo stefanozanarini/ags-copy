@@ -347,9 +347,10 @@ public static class SyncEngine
                 run.HandleExtras(extras, walk.Progress);
             }
         }
-        catch (OperationCanceledException) when (result.DestinationFull && !cancelled.IsCancellationRequested)
+        catch (Exception e) when (result.DestinationFull && !cancelled.IsCancellationRequested && (e is OperationCanceledException || IsIo(e)))
         {
-            // Told in the result; extras are left alone on a run that did not finish.
+            // Told in the result (a copy failing on the full disk as the run stops is not retried, it ends
+            // its thread); extras are left alone on a run that did not finish.
         }
 
         result.FilesSkipped = unchanged;
