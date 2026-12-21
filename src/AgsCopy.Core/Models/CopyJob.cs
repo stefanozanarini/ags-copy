@@ -150,6 +150,10 @@ public sealed class JobEndpoint
     [JsonIgnore]
     public bool IsM365 => PathUtil.IsM365(Path);
 
+    /// <summary>An Azure VM, backed up as disk images with an app account of the account store.</summary>
+    [JsonIgnore]
+    public bool IsAzureVm => PathUtil.IsAzureVm(Path);
+
     /// <summary>SFTP and Microsoft 365: reached only by the copy engine, never by robocopy.</summary>
     [JsonIgnore]
     public bool IsUrl => IsSftp || IsM365;
@@ -163,7 +167,9 @@ public sealed class JobEndpoint
 
     /// <summary>The path for people: a Microsoft 365 folder by its library's name, any other as written.</summary>
     [JsonIgnore]
-    public string Label => M365Location.TryParse(Path) is { } m ? m.Describe(DriveName) : PathUtil.NormalizeDir(Path);
+    public string Label => M365Location.TryParse(Path) is { } m ? m.Describe(DriveName)
+        : AzureVmLocation.TryParse(Path) is { } vm ? vm.Describe()
+        : PathUtil.NormalizeDir(Path);
 
     [JsonIgnore]
     public bool HasCredential => Credential is { UserName.Length: > 0 };

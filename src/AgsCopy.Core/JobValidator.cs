@@ -52,7 +52,12 @@ public static class JobValidator
             CheckCredential(sources[i], T("val.cred.source"));
             CheckSftp(sources[i], "source");
             CheckM365(sources[i], "source");
+            if (sources[i].IsAzureVm && string.IsNullOrEmpty(sources[i].Account)) errors.Add(T("val.azvm.account"));
         }
+        // An Azure VM is backed up alone, into one folder on a disk or a share: its snapshots follow that copy.
+        if (sources.Any(s => s.IsAzureVm) && (sources.Count > 1 || destinations.Count > 1 || destinations.Any(d => d.IsUrl)))
+            errors.Add(T("val.azvm.alone"));
+        if (destinations.Any(d => d.IsAzureVm)) errors.Add(T("val.azvm.destination"));
         if (job.MultiSource) CheckFolders();
 
         CheckSameServer();

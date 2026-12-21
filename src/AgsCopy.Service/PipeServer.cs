@@ -22,6 +22,7 @@ public sealed class PipeServer(
     JobExecutor executor,
     Scheduler scheduler,
     RestoreManager restore,
+    VmMounts vmMounts,
     M365Accounts m365,
     ILogger<PipeServer> log) : BackgroundService
 {
@@ -214,6 +215,27 @@ public sealed class PipeServer(
 
             case Commands.ResumeJobs:
                 return executor.ResumeInterrupted();
+
+            case Commands.VmPoints:
+            {
+                var id = P<IdRequest>().Id;
+                return await Task.Run(() => vmMounts.Points(id, lang), ct);
+            }
+
+            case Commands.VmMount:
+            {
+                var r = P<VmMountRequest>();
+                // The backup writes the disks a mount would hold open: one or the other.
+                if (executor.Running(r.Id) != null) throw new ServiceException(Loc.Tl(lang, "err.vm.running"));
+                return await Task.Run(() => vmMounts.MountPoint(r, lang), ct);
+            }
+
+            case Commands.VmUnmount:
+            {
+                var id = P<IdRequest>().Id;
+                await Task.Run(() => vmMounts.Unmount(id), ct);
+                return null;
+            }
 
             case Commands.RestoreCancel:
                 return restore.Cancel(P<IdRequest>().Id);

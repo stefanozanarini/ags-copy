@@ -8,6 +8,7 @@ public static class PathUtil
 {
     public const string SftpScheme = "sftp://";
     public const string M365Scheme = "m365://";
+    public const string AzureVmScheme = "azvm://";
 
     public static bool IsSftp(string? path) =>
         !string.IsNullOrWhiteSpace(path) && path.Trim().StartsWith(SftpScheme, StringComparison.OrdinalIgnoreCase);
@@ -16,8 +17,12 @@ public static class PathUtil
     public static bool IsM365(string? path) =>
         !string.IsNullOrWhiteSpace(path) && path.Trim().StartsWith(M365Scheme, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>SFTP and Microsoft 365 locations: '/' separated, reached only by the copy engine.</summary>
-    public static bool IsUrl(string? path) => IsSftp(path) || IsM365(path);
+    /// <summary>An Azure virtual machine, backed up disk by disk from snapshots.</summary>
+    public static bool IsAzureVm(string? path) =>
+        !string.IsNullOrWhiteSpace(path) && path.Trim().StartsWith(AzureVmScheme, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>SFTP, Microsoft 365 and Azure VM locations: '/' separated, never reached by robocopy.</summary>
+    public static bool IsUrl(string? path) => IsSftp(path) || IsM365(path) || IsAzureVm(path);
 
     public static bool IsUnc(string? path) =>
         !string.IsNullOrWhiteSpace(path) && path.Trim().Replace('/', '\\').StartsWith(@"\\", StringComparison.Ordinal);
@@ -85,6 +90,7 @@ public static class PathUtil
         if (string.IsNullOrWhiteSpace(path)) return false;
         if (IsSftp(path)) return SftpLocation.TryParse(path) != null;
         if (IsM365(path)) return M365Location.TryParse(path) != null;
+        if (IsAzureVm(path)) return AzureVmLocation.TryParse(path) != null;
         var p = path.Trim().Replace('/', '\\');
         if (p.StartsWith(@"\\")) return ShareRoot(p) != null;
         return p.Length >= 3 && char.IsAsciiLetter(p[0]) && p[1] == ':' && p[2] == '\\';
