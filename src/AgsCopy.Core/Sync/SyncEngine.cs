@@ -65,10 +65,19 @@ public sealed class SyncResult
     /// </summary>
     public TreeTotal? DestinationTotal { get; set; }
     public TreeTotal? DestinationOther { get; set; }
+
+    /// <summary>A copy found the destination full and the run stopped there; the space then left, when known.</summary>
+    public bool DestinationFull { get; set; }
+    public long? DestinationFree { get; set; }
+    /// <summary>When the comparison ended, what was left to copy was more than the destination had free (.gz files may still fit).</summary>
+    public SpaceShortfall? SpaceShort { get; set; }
     /// <summary>The source's files the destination does not hold after the run.</summary>
     public long MissingFiles => SourceTotal != null && DestinationTotal != null ? Math.Max(0, SourceTotal.Files - DestinationTotal.Files) : 0;
     public long MissingBytes => SourceTotal != null && DestinationTotal != null ? Math.Max(0, SourceTotal.Bytes - DestinationTotal.Bytes) : 0;
 }
+
+/// <summary>Bytes still to copy, and the free space in the destination.</summary>
+public sealed record SpaceShortfall(long Needed, long Free);
 
 /// <summary>Files, their size, and what they take where they are kept (smaller for .gz).</summary>
 public sealed record TreeTotal(long Files, long Bytes, long Stored);
@@ -257,6 +266,10 @@ public static class SyncEngine
     public static async Task<SyncResult> RunAsync(SyncWalk walk, Func<ISourceStore> openSource, Func<ITargetStore> openTarget,
         SyncSettings settings, ProgressCounter progress, Action<string> log, CancellationToken ct)
     {
+        // A full destination stops the walk and the copies, as a cancel would, but the run ends normally.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var cancelled = ct;
+        ct = stop.Token;
         var index = walk.Index;
         var extras = new ConcurrentQueue<SyncExtra>();
         var visited = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -280,7 +293,7 @@ public static class SyncEngine
                 log("Destination index out of date: reading the whole destination");
             }
         }
-        var run = new Runner(openSource, openTarget, settings, progress, log, index, ct, trusted: !verify);
+        var run = new Runner(openSource, openTarget, settings, progress, log, index, ct, trusted: !verify, stop: stop);
         var result = run.Result;
         result.DestinationVerified = verify;
 
@@ -309,25 +322,34 @@ public static class SyncEngine
             }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-        if (settings.ExtrasFirst)
+        try
         {
-            await walking.ConfigureAwait(false);
-            run.HandleExtras(extras, walk.Progress);
-            await run.CopyAsync(queue.Reader, settings.Threads).ConfigureAwait(false);
-        }
-        else
-        {
-            var copying = run.CopyAsync(queue.Reader, settings.Threads);
-            try
+            if (settings.ExtrasFirst)
             {
                 await walking.ConfigureAwait(false);
+                CheckSpace();
+                run.HandleExtras(extras, walk.Progress);
+                await run.CopyAsync(queue.Reader, settings.Threads).ConfigureAwait(false);
             }
-            finally
+            else
             {
-                // A walk that stopped half-way: the copies already queued still finish before the error is told.
-                await copying.ConfigureAwait(false);
+                var copying = run.CopyAsync(queue.Reader, settings.Threads);
+                try
+                {
+                    await walking.ConfigureAwait(false);
+                    CheckSpace();
+                }
+                finally
+                {
+                    // A walk that stopped half-way: the copies already queued still finish before the error is told.
+                    await copying.ConfigureAwait(false);
+                }
+                run.HandleExtras(extras, walk.Progress);
             }
-            run.HandleExtras(extras, walk.Progress);
+        }
+        catch (OperationCanceledException) when (result.DestinationFull && !cancelled.IsCancellationRequested)
+        {
+            // Told in the result; extras are left alone on a run that did not finish.
         }
 
         result.FilesSkipped = unchanged;
@@ -354,6 +376,25 @@ public static class SyncEngine
             result.DestinationOther = new TreeTotal(keptFiles, keptBytes, keptBytes);
         }
         return result;
+
+        // Once the comparison is done: what is left to copy against the space the destination has.
+        void CheckSpace()
+        {
+            long? free;
+            try
+            {
+                using var target = openTarget();
+                free = FreeSpace(target);
+            }
+            catch (Exception e) when (IsIo(e))
+            {
+                return;
+            }
+            var left = walk.Progress.BytesToCopy - run.BytesCopied;
+            if (free is not { } f || left <= f) return;
+            result.SpaceShort = new SpaceShortfall(left, f);
+            log($"Not enough space in the destination: {left} bytes left to copy, {f} free");
+        }
 
         // A listing that fails on a dropped connection is tried again at once, as a copy is.
         IReadOnlyList<SyncEntry> Listed(Func<IReadOnlyList<SyncEntry>> list, string display)
@@ -526,15 +567,29 @@ public static class SyncEngine
     /// <summary>One run's copies, versions and extras, shared by the planned and the streaming run.</summary>
     /// <param name="trusted">The destination is read from the index, which may miss a file put there since.</param>
     private sealed class Runner(Func<ISourceStore> openSource, Func<ITargetStore> openTarget, SyncSettings settings, ProgressCounter progress,
-        Action<string> log, DestinationIndex? index, CancellationToken ct, bool trusted = false)
+        Action<string> log, DestinationIndex? index, CancellationToken ct, bool trusted = false, CancellationTokenSource? stop = null)
     {
         private readonly string _versionsRoot = Versions.FolderName + "/" + settings.StartLocal.ToString(Versions.StampFormat, CultureInfo.InvariantCulture);
         private readonly ConcurrentQueue<CopyError> _errors = new();
         private readonly ConcurrentQueue<VersionMove> _archived = new();
         private readonly ConcurrentDictionary<string, Lazy<bool>> _archiveDirs = new(StringComparer.OrdinalIgnoreCase);
         private long _copied, _bytes, _compressed, _compressedOriginal, _compressedStored, _failed, _archivedCount;
+        private int _full;
+
+        public long BytesCopied => Interlocked.Read(ref _bytes);
 
         public SyncResult Result { get; } = new();
+
+        /// <summary>The destination is full: told once, and the run stops.</summary>
+        private void Full(ITargetStore target)
+        {
+            if (Interlocked.Exchange(ref _full, 1) == 1) return;
+            var free = FreeSpace(target);
+            Result.DestinationFree = free;
+            Result.DestinationFull = true;
+            log($"Destination full{(free is { } f ? $" ({f} bytes free)" : "")}: the run stops");
+            stop?.Cancel();
+        }
 
         /// <summary>Kept for the report and written in the log, which has them all.</summary>
         public void Error(CopyError e)
@@ -618,6 +673,13 @@ public static class SyncEngine
                         {
                             // reported as the copy's error below
                         }
+                    }
+                    // No room left: every other copy would fail the same way, retries and all.
+                    if (IsFull(e, target))
+                    {
+                        Error(new CopyError(source.Display(c.Source.Relative), Code(e), "Copying File", e.Message));
+                        Full(target);
+                        break;
                     }
                     // A file another program keeps open stays so for longer than the retries wait, and one
                     // moved or deleted from the source does not come back.
@@ -1070,6 +1132,25 @@ public static class SyncEngine
         {
             if (disposing) inner.Dispose();
             base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>
+    /// Disk full or quota used up (codes 112, 39, 1295), or another write error with no room left in the
+    /// destination: a NAS that is full may answer 1450 (insufficient system resources) instead.
+    /// </summary>
+    private static bool IsFull(Exception e, ITargetStore target) =>
+        e is IOException && ((e.HResult & 0xFFFF) is 112 or 39 or 1295 || FreeSpace(target) is < DiskSpace.FullBelow);
+
+    private static long? FreeSpace(ITargetStore target)
+    {
+        try
+        {
+            return target.FreeSpace();
+        }
+        catch (Exception e) when (IsIo(e))
+        {
+            return null;
         }
     }
 

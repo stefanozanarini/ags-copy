@@ -38,11 +38,11 @@ public sealed class StreamingSyncTests : IDisposable
 
     /// <summary>A run as the service makes it: the index loaded, used (or checked in full) and saved.</summary>
     private async Task<SyncResult> Run(CopyJob job, bool extrasFirst = false, Func<ISourceStore>? source = null, DateTime? now = null, bool versions = false,
-        int retries = 0, List<string>? log = null, SyncWalkProgress? progress = null)
+        int retries = 0, List<string>? log = null, SyncWalkProgress? progress = null, Func<ITargetStore>? target = null)
     {
         var index = DestinationIndex.Load(IndexFile) ?? new DestinationIndex();
         var walk = new SyncWalk { Exclusions = new Exclusions(job), Threads = 4, Index = index, Verify = index.NeedsVerify(now ?? DateTime.UtcNow), Progress = progress ?? new() };
-        var result = await SyncEngine.RunAsync(walk, source ?? (() => new LocalSource(Src)), () => new LocalTarget(Dst), new SyncSettings
+        var result = await SyncEngine.RunAsync(walk, source ?? (() => new LocalSource(Src)), target ?? (() => new LocalTarget(Dst)), new SyncSettings
         {
             Mode = job.Mode, Compress = job.Options.Compress, Threads = 3, Retries = retries, RetryWaitSeconds = 0, ExtrasFirst = extrasFirst, KeepVersions = versions,
             StartLocal = new DateTime(2026, 2, 1, 22, 0, 0),
@@ -227,6 +227,75 @@ public sealed class StreamingSyncTests : IDisposable
         Assert.Equal(4, check.DestinationTotal!.Files);
         Assert.Equal(20_012, check.DestinationTotal.Bytes);
         Assert.True(check.DestinationTotal.Stored > first.DestinationTotal.Stored);
+    }
+
+    /// <summary>The destination, with the free space it reports and a write error after some files.</summary>
+    private sealed class FullTarget(string root, long? free, int failCode, int writesBeforeFull = 0) : ITargetStore
+    {
+        private readonly LocalTarget _inner = new(root);
+        private static int _writes;
+
+        public static void Reset() => _writes = 0;
+
+        public Stream Create(string relative) =>
+            Interlocked.Increment(ref _writes) > writesBeforeFull ? throw new IOException("full", unchecked((int)0x80070000) | failCode) : _inner.Create(relative);
+
+        public long? FreeSpace() => free;
+        public string Display(string relative) => _inner.Display(relative);
+        public bool Exists() => _inner.Exists();
+        public IReadOnlyList<SyncEntry> List(string relative) => _inner.List(relative);
+        public Stream OpenRead(string relative) => _inner.OpenRead(relative);
+        public void CreateDirectory(string relative) => _inner.CreateDirectory(relative);
+        public bool FileExists(string relative) => _inner.FileExists(relative);
+        public void Replace(string from, string to) => _inner.Replace(from, to);
+        public void SetModified(string relative, DateTime utc) => _inner.SetModified(relative, utc);
+        public void Move(string relative, string newRelative) => _inner.Move(relative, newRelative);
+        public void Delete(string relative, bool isDirectory) => _inner.Delete(relative, isDirectory);
+        public void Dispose() => _inner.Dispose();
+    }
+
+    [Fact]
+    public async Task A_full_destination_stops_the_run_without_retries()
+    {
+        Tree(20, 10);
+        FullTarget.Reset();
+        var log = new List<string>();
+        var r = await Run(Job(), retries: 5, log: log, target: () => new FullTarget(Dst, null, 112, writesBeforeFull: 5));
+        Assert.True(r.DestinationFull);
+        Assert.Null(r.DestinationFree);
+        Assert.Equal(5, r.FilesCopied);
+        Assert.InRange(r.FilesFailed, 1, 3); // one per copy thread at most
+        Assert.DoesNotContain(log, l => l.StartsWith("Retry"));
+        Assert.Contains(log, l => l.StartsWith("Destination full"));
+    }
+
+    [Fact]
+    public async Task A_nas_answering_1450_with_no_room_left_is_full()
+    {
+        Tree(5, 4);
+        FullTarget.Reset();
+        var r = await Run(Job(), retries: 5, target: () => new FullTarget(Dst, 1_000, 1450));
+        Assert.True(r.DestinationFull);
+        Assert.Equal(1_000, r.DestinationFree);
+
+        // With room left the same error is retried, and the run goes on to the other files.
+        FullTarget.Reset();
+        var log = new List<string>();
+        var again = await Run(Job(), retries: 1, log: log, target: () => new FullTarget(Dst, 10L << 30, 1450), now: DateTime.UtcNow.AddDays(8));
+        Assert.False(again.DestinationFull);
+        Assert.Equal(20, again.FilesFailed);
+        Assert.Contains(log, l => l.StartsWith("Retry"));
+    }
+
+    [Fact]
+    public async Task Less_space_than_left_to_copy_is_told()
+    {
+        Tree(3, 3);
+        FullTarget.Reset();
+        var r = await Run(Job(), extrasFirst: true, target: () => new FullTarget(Dst, 2, 112, writesBeforeFull: int.MaxValue));
+        Assert.False(r.DestinationFull);
+        Assert.Equal(9, r.FilesCopied);
+        Assert.Equal(new SpaceShortfall(r.BytesCopied, 2), r.SpaceShort);
     }
 
     [Fact]

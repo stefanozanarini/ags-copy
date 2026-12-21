@@ -55,6 +55,8 @@ public sealed class LocalTarget(string root) : LocalSource(root), ITargetStore
 
     public void SetModified(string relative, DateTime utc) => File.SetLastWriteTimeUtc(Full(relative), utc);
 
+    public long? FreeSpace() => DiskSpace.Free(Root);
+
     public void Move(string relative, string newRelative)
     {
         if (Directory.Exists(Full(relative))) Directory.Move(Full(relative), Full(newRelative));

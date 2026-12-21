@@ -553,6 +553,9 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         // Through DFS two different names can be the same folder: never copy a source into itself.
         if ((part.Source.IsNetwork || part.Destination.IsNetwork) && PathUtil.Overlaps(DfsClient.Resolve(src), DfsClient.Resolve(dst)))
             throw new ServiceException(Loc.Fl(lang, "err.overlap.dfs", src, dst));
+        // A destination already full would fail every file, each after its retries.
+        if (!part.Destination.IsUrl && DiskSpace.Free(dst) is { } free && free < DiskSpace.FullBelow)
+            throw new ServiceException(Loc.Fl(lang, "err.dest.full", dst, Fmt.Bytes(free, Loc.CultureOf(lang))));
 
         if (part.Source.IsNetwork && found.Links == null)
         {
@@ -1126,6 +1129,18 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         record.Outcome = Worse(record.Outcome, result.FilesFailed > 0 && result.FilesCopied == 0 ? RunOutcome.Failed
             : result.FilesFailed > 0 || result.Errors.Count > 0 ? RunOutcome.Warning
             : RunOutcome.Success);
+        if (result.DestinationFull)
+        {
+            notes.Insert(0, run.Label + (result.DestinationFree is { } free
+                ? Loc.Fl(lang, "run.dest.full", run.Dst, Fmt.Bytes(free, culture))
+                : Loc.Fl(lang, "run.dest.full.nofree", run.Dst)));
+            record.Outcome = RunOutcome.Failed;
+        }
+        else if (result.SpaceShort is { } shortfall)
+        {
+            notes.Add(run.Label + Loc.Fl(lang, "run.dest.short", run.Dst, Fmt.Bytes(shortfall.Needed, culture), Fmt.Bytes(shortfall.Free, culture)));
+            record.Outcome = Worse(record.Outcome, RunOutcome.Warning);
+        }
         return result;
     }
 

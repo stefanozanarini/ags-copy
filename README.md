@@ -336,6 +336,14 @@ AGS-Copy.exe --run <job id>   ──┘   JSON lines, one request per connection
   reported. A folder that is not there or that the account may not read is reported at once.
   Nothing below an unreadable folder is copied or deleted in that run.
 
+  A full destination stops the run: disk full or quota used up (errors 112, 39, 1295), or any
+  other write error while less than 64 MB is free there (a full NAS may answer 1450,
+  *insufficient system resources*). The run fails at once, without the retries that would fail
+  the same way, and says how much space is left; run it again once there is room and it goes on
+  from where it stopped. When the comparison is done, a run that has more left to copy than the
+  destination has free says so (a warning: .gz files may still fit). Every job, robocopy ones
+  too, checks before it starts that the destination has at least 64 MB free.
+
   It keeps dates and times but not Windows permissions and attributes. Extra robocopy arguments
   do not apply to it.
 

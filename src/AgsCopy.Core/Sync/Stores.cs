@@ -44,6 +44,9 @@ public interface ITargetStore : ISourceStore
     void Move(string relative, string newRelative);
 
     void Delete(string relative, bool isDirectory);
+
+    /// <summary>Bytes this account may still write there, or null when the store cannot tell (SFTP, Microsoft 365).</summary>
+    long? FreeSpace() => null;
 }
 
 public static class SyncPath
