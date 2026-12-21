@@ -346,18 +346,32 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             rj.Scanning = false;
             rj.SetPhase(null);
 
+            // As in the preparation, a pair whose copy fails (a destination folder it may not write) fails
+            // alone: the other pairs are still copied.
+            var copyFailed = false;
             foreach (var run in runs)
             {
                 ct.ThrowIfCancellationRequested();
-                if (run.Engine)
-                    engineResults.Add(await RunEngineAsync(run, rj, startLocal, Path.Combine(logDir, $"{stamp}-{run.Index:00}-engine.part"), parts, notes, lang, ct));
-                else
-                    await RunRobocopyAsync(run, rj, startLocal, logDir, stamp, parts, notes, versions, lang, ct);
+                try
+                {
+                    if (run.Engine)
+                        engineResults.Add(await RunEngineAsync(run, rj, startLocal, Path.Combine(logDir, $"{stamp}-{run.Index:00}-engine.part"), parts, notes, lang, ct));
+                    else
+                        await RunRobocopyAsync(run, rj, startLocal, logDir, stamp, parts, notes, versions, lang, ct);
+                }
+                catch (Exception e) when (pairs.Count > 1 && !ct.IsCancellationRequested)
+                {
+                    failed++;
+                    copyFailed = true;
+                    if (run.Last) rj.TotalsKnown = true;
+                    notes.Add(run.Label + e.Message);
+                    log.LogError(e, "Job {Name}: copy of {Source} → {Destination} failed", job.Name, run.Src, run.Dst);
+                }
             }
 
             // Totals only for a job the engine copied all of, every part read in full: a part short of them
             // would make the rest look like a mismatch.
-            if (runs.Any(r => !r.Engine) || engineResults.Any(r => r.SourceTotal == null))
+            if (copyFailed || runs.Any(r => !r.Engine) || engineResults.Any(r => r.SourceTotal == null))
                 record.SourceFiles = record.SourceBytes = null;
             if (record.SourceFiles == null || engineResults.Any(r => r.DestinationTotal == null))
                 record.DestinationFiles = record.DestinationBytes = record.DestinationStored = null;

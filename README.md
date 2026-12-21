@@ -28,7 +28,9 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
   changed. A job is refused when two sources overlap (one inside the other), when two would go
   into the same folder, or when a source and the destination overlap. Each source gets its own
   shadow copy, DFS links and versions folder, and one run covers them all: one progress bar,
-  one log, one report. With a single source, its content goes into the destination itself, as
+  one log, one report. A source that cannot be prepared or copied (a destination folder the
+  account may not write) fails alone: the others are still copied and the run ends with a
+  warning. With a single source, its content goes into the destination itself, as
   before. A network folder left without an account uses the account of another folder of the
   job on the same server (the list shows it as "agscopy (as the server's other folders)"): runs,
   previews and the access check connect it with that account, so a password typed once serves
