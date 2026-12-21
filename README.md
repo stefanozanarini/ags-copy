@@ -197,7 +197,9 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
   - Any other destination (a NAS without NTFS compression, SFTP, OneDrive/SharePoint): each such file is written as
     `name.gz` while it is copied, so no temporary space is needed on the PC. 7-Zip and Windows 11
     Explorer open them. A name with no room left for `.gz` (255 characters, or 255 UTF-8 bytes on
-    a NAS) is copied as it is.
+    a NAS) is copied as it is. A file the destination already holds as it is and up to date (a
+    copy made by robocopy, or before compression was turned on) is kept: neither copied again as
+    `.gz` nor deleted by a mirror. It gets its `.gz` when it changes in the source.
   - Space saved by the `.gz` files: each run's report tells what the files it compressed took in
     the source and what was written (also in the history, *Saved*). A run that reads the whole
     destination (the weekly full check, or *Run now with a full check*) also tells the total of

@@ -60,6 +60,37 @@ public sealed class StreamingSyncTests : IDisposable
     }
 
     [Fact]
+    public async Task Turning_compression_on_keeps_the_plain_copies_already_there()
+    {
+        // A destination filled by robocopy: the same files, without .gz. A mirror that deletes extras first
+        // must neither delete them nor copy them all again.
+        Write(Src, "a/one.ai", "one");
+        Write(Src, "a/two.ai", "two");
+        Write(Src, "a/changed.ai", "new text");
+        Write(Dst, "a/one.ai", "one");
+        Write(Dst, "a/two.ai", "two");
+        Write(Dst, "a/changed.ai", "old", T0.AddDays(-1));
+        Write(Dst, "a/gone.ai", "gone");
+
+        var r = await Run(Job(CopyMode.Mirror, compress: true), extrasFirst: true);
+        Assert.Equal(1, r.FilesCopied);
+        Assert.Equal(2, r.FilesSkipped);
+        Assert.Equal("one", File.ReadAllText(Path.Combine(Dst, "a", "one.ai")));
+        Assert.Equal("two", File.ReadAllText(Path.Combine(Dst, "a", "two.ai")));
+        Assert.False(File.Exists(Path.Combine(Dst, "a", "one.ai" + Compression.Suffix)));
+        // A file changed in the source gets its .gz, and its old plain copy goes; one the source lost goes too.
+        Assert.True(File.Exists(Path.Combine(Dst, "a", "changed.ai" + Compression.Suffix)));
+        Assert.False(File.Exists(Path.Combine(Dst, "a", "changed.ai")));
+        Assert.False(File.Exists(Path.Combine(Dst, "a", "gone.ai")));
+
+        // From the index as well, the next run keeps them.
+        var again = await Run(Job(CopyMode.Mirror, compress: true), extrasFirst: true);
+        Assert.Equal(0, again.FilesCopied);
+        Assert.Equal(3, again.FilesSkipped);
+        Assert.True(File.Exists(Path.Combine(Dst, "a", "one.ai")));
+    }
+
+    [Fact]
     public async Task Copies_everything_then_reads_the_destination_from_the_index()
     {
         Tree(30, 4);

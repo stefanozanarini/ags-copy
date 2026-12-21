@@ -23,7 +23,8 @@ public sealed class SyncPlan
 
     /// <summary>
     /// Compares the two trees. A compressible file is expected as name.gz when <paramref name="compress"/>
-    /// is set; it is up to date when its time matches the source (its size differs by design).
+    /// is set; it is up to date when its time matches the source (its size differs by design), and a plain
+    /// copy of it already there and up to date is kept as it is.
     /// Plain files must also match in size. Extras inside an extra folder are counted on that folder.
     /// </summary>
     public static SyncPlan Build(IReadOnlyList<SyncEntry> source, IReadOnlyList<SyncEntry>? destination, bool compress)
@@ -48,6 +49,13 @@ public sealed class SyncPlan
                 continue;
             }
             var target = TargetOf(s, sourceNames, compress, out var gz);
+            if (KeptPlain(s, target, gz, dest) is not null)
+            {
+                expected.Add(s.Relative);
+                plan.Unchanged++;
+                plan.UnchangedBytes += s.Size;
+                continue;
+            }
             expected.Add(target);
             if (dest.TryGetValue(target, out var d) && UpToDate(s, d, gz))
             {
@@ -93,6 +101,16 @@ public sealed class SyncPlan
         return gz ? s.Relative + Compression.Suffix : s.Relative;
     }
 
+    /// <summary>
+    /// A file to be kept as name.gz that the destination already holds as it is, up to date: a copy made by
+    /// robocopy, or before compression was turned on. It is kept, neither copied again as .gz nor deleted
+    /// as an extra, so turning compression on never empties a destination to fill it again; the file gets
+    /// its .gz when it changes in the source. Null when the .gz is there and up to date, or the plain copy is not.
+    /// </summary>
+    private static SyncEntry? KeptPlain(SyncEntry s, string target, bool gz, Dictionary<string, SyncEntry> dest) =>
+        gz && !(dest.TryGetValue(target, out var z) && UpToDate(s, z, true))
+        && dest.TryGetValue(s.Relative, out var plain) && UpToDate(s, plain, false) ? plain : null;
+
     private static bool UpToDate(SyncEntry s, SyncEntry d, bool gz) =>
         !d.IsDirectory && ((d.ModifiedUtc - s.ModifiedUtc).Duration() <= TimeTolerance || !Storable(s.ModifiedUtc)) && (gz || d.Size == s.Size);
 
@@ -130,6 +148,14 @@ public sealed class SyncPlan
                 continue;
             }
             var target = TargetOf(s, sourceNames, compress, out var gz);
+            if (KeptPlain(s, target, gz, dest) is { } plain)
+            {
+                expected.Add(s.Relative);
+                c.Unchanged++;
+                c.UnchangedBytes += s.Size;
+                c.UnchangedStored += plain.Size;
+                continue;
+            }
             expected.Add(target);
             if (dest.TryGetValue(target, out var d) && UpToDate(s, d, gz))
             {

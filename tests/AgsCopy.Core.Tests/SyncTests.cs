@@ -237,6 +237,28 @@ public sealed class SyncEngineTests : IDisposable
     }
 
     [Fact]
+    public void A_plain_copy_up_to_date_is_kept_when_compressing()
+    {
+        var src = new[] { new SyncEntry("a.ai", false, 10, T0), new SyncEntry("b.ai", false, 10, T0) };
+        // a.ai there as it is (robocopy's copy), b.ai there but older.
+        var dst = new[] { new SyncEntry("a.ai", false, 10, T0), new SyncEntry("b.ai", false, 10, T0.AddDays(-1)) };
+        foreach (var (copies, extras) in new[]
+        {
+            (SyncPlan.Build(src, dst, compress: true).Copies, SyncPlan.Build(src, dst, compress: true).Extras.Select(x => x.Entry.Relative).ToList()),
+            (SyncPlan.Compare(src, dst, compress: true).Copies, SyncPlan.Compare(src, dst, compress: true).Extras.Select(x => x.Relative).ToList()),
+        })
+        {
+            var copy = Assert.Single(copies);
+            Assert.Equal("b.ai.gz", copy.Target);
+            Assert.Equal(["b.ai"], extras);
+        }
+        // With the .gz there and up to date, the plain copy is the extra.
+        var both = SyncPlan.Build(src, [.. dst, new SyncEntry("a.ai.gz", false, 4, T0)], compress: true);
+        Assert.Contains(both.Extras, x => x.Entry.Relative == "a.ai");
+        Assert.DoesNotContain(both.Copies, c => c.Source.Relative == "a.ai");
+    }
+
+    [Fact]
     public void A_name_with_no_room_for_the_suffix_stays_plain()
     {
         var fits = new string('a', 248) + ".txt";        // 252 + ".gz" = 255
