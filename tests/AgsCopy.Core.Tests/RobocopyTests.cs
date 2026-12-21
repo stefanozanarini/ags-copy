@@ -150,12 +150,15 @@ public class RobocopyArgsTests
         job.Options.ExcludeFiles = ["*.bak", "~$*"];
         var a = RobocopyArgs.Build(job, @"C:\a", @"D:\b", RobocopyPass.Full, false, null, false);
         var xf = a.Skip(a.IndexOf("/XF") + 1).TakeWhile(x => !x.StartsWith('/')).ToList();
-        Assert.Equal(["*.bak", "~$*", "~*.tmp", "ppt*.tmp", "*.laccdb", "*.ldb", ".~lock.*#", "Thumbs.db"], xf);
+        Assert.Equal(["*.bak", "~$*", "~*.tmp", "ppt*.tmp", "*.laccdb", "*.ldb", ".~lock.*#", "Thumbs.db", ".DS_Store"], xf);
         var exclusions = new Exclusions(job);
         Assert.True(exclusions.Excludes(@"Uffici\~$Preventivo.docx", false));
         Assert.True(exclusions.Excludes("~WRL0001.tmp", false));
         Assert.True(exclusions.Excludes(".~lock.Bilancio.ods#", false));
         Assert.True(exclusions.Excludes(@"Foto\thumbs.db", false));
+        Assert.True(exclusions.Excludes(@"Campionario\.DS_Store", false));
+        Assert.False(exclusions.Excludes(@"Campionario\._STRUTTURA.ai", false));
+        Assert.False(exclusions.Excludes(@"Campionario\STRUTTURA.ai", false));
         Assert.False(exclusions.Excludes("Preventivo.docx", false));
 
         job.Options.ExcludeOfficeTemp = false;

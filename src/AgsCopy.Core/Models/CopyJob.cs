@@ -353,7 +353,7 @@ public sealed class CopyOptions
     public List<string> ExcludeFiles { get; set; } = [];
 
     /// <summary>
-    /// The temporary and lock files of Office (and LibreOffice) and the thumbnail caches of Windows are
+    /// The temporary and lock files of Office (and LibreOffice) and the thumbnail caches of Windows and macOS are
     /// left out: they are open, or gone, while the copy runs and only bring warnings. On by default, jobs saved before included.
     /// </summary>
     public bool ExcludeOfficeTemp { get; set; } = true;
@@ -362,11 +362,13 @@ public sealed class CopyOptions
     /// ~$name owner files of Word, Excel and PowerPoint, ~WRL0001.tmp and the like of Word, ppt*.tmp of
     /// PowerPoint, Access lock files, LibreOffice .~lock files. Excel's own temporary files have no
     /// extension (8 hex digits) and no pattern tells them from other files. Thumbs.db, which Explorer
-    /// writes in folders of pictures and keeps open while it shows them.
+    /// writes in folders of pictures and keeps open while it shows them. .DS_Store, the folder view settings a
+    /// Mac's Finder leaves on shares and writes again by itself. Not the ._name AppleDouble files: they hold the
+    /// resource fork, which for old Mac fonts is the whole font, and the Finder's tags.
     /// </summary>
-    public static readonly IReadOnlyList<string> OfficeTempFiles = ["~$*", "~*.tmp", "ppt*.tmp", "*.laccdb", "*.ldb", ".~lock.*#", "Thumbs.db"];
+    public static readonly IReadOnlyList<string> OfficeTempFiles = ["~$*", "~*.tmp", "ppt*.tmp", "*.laccdb", "*.ldb", ".~lock.*#", "Thumbs.db", ".DS_Store"];
 
-    /// <summary>The file patterns left out: the job's own and, when on, the Office temporary files and Thumbs.db.</summary>
+    /// <summary>The file patterns left out: the job's own and, when on, the Office temporary files, Thumbs.db and .DS_Store.</summary>
     [JsonIgnore]
     public IEnumerable<string> FilesExcluded => ExcludeOfficeTemp ? ExcludeFiles.Concat(OfficeTempFiles.Where(p => !ExcludeFiles.Contains(p, StringComparer.OrdinalIgnoreCase))) : ExcludeFiles;
 

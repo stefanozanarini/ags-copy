@@ -92,7 +92,10 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
   (option next to the files to exclude): `~$*` (the owner files of Word, Excel and PowerPoint),
   `~*.tmp` (Word), `ppt*.tmp` (PowerPoint), `*.laccdb` and `*.ldb` (Access locks), `.~lock.*#`
   (LibreOffice) and `Thumbs.db` (the thumbnail cache Explorer writes in folders of pictures and
-  keeps open while it shows them). They are open or gone while the copy runs and only brought warnings. Excel's
+  keeps open while it shows them), and `.DS_Store` (the folder view settings a Mac's Finder leaves
+  on shares). The `._*` AppleDouble files are not excluded by default: they hold resource forks,
+  the whole font for old Mac fonts, and the Finder's tags; add `._*` to the files to exclude where
+  they are not needed. They are open or gone while the copy runs and only brought warnings. Excel's
   own temporary files have no extension and cannot be told apart. Copies of them already in a
   mirror's destination stay: robocopy does not purge what it excludes.
 - **NAS and Windows system folders** are excluded by default in every job, those saved before
