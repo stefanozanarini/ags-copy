@@ -97,6 +97,26 @@ public sealed class CopyJob
         return j;
     }
 
+    /// <summary>
+    /// The folder whose account a network folder without one is reached with: another folder of the job on
+    /// the same server that has one. Windows keeps one session per server, so it would mostly be used anyway,
+    /// but not when that folder is connected first or alone.
+    /// </summary>
+    public JobEndpoint? AccountLender(JobEndpoint e) =>
+        !e.IsNetwork || e.HasCredential || PathUtil.Server(e.Path) is not { } server ? null
+        : Sources.Concat(Destinations).FirstOrDefault(o => !ReferenceEquals(o, e) && o.IsNetwork && o.HasCredential
+            && string.Equals(PathUtil.Server(o.Path), server, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>A copy of the job where the folders without an account take their <see cref="AccountLender"/>'s.</summary>
+    public CopyJob WithSharedAccounts()
+    {
+        if (!Sources.Concat(Destinations).Any(e => AccountLender(e) != null)) return this;
+        var j = Json.Clone(this);
+        foreach (var e in j.Sources.Concat(j.Destinations).ToList())
+            if (j.AccountLender(e) is { } lender) e.Credential = Json.Clone(lender.Credential!);
+        return j;
+    }
+
     /// <summary>Every (source, destination) pair of a run, destination by destination.</summary>
     [JsonIgnore]
     public IEnumerable<(int Source, int Destination)> Pairs =>

@@ -272,6 +272,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
 
     private async Task RunAsync(CopyJob job, RunningJob rj)
     {
+        job = job.WithSharedAccounts();
         var record = rj.Record;
         var ct = rj.Cancel.Token;
         var lang = settings.Language;
@@ -1466,6 +1467,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             var storedEndpoint = req.IsDestination ? StoredDestination(stored, req.Endpoint, -1) : StoredSource(stored, req.Endpoint, -1);
             if (req.Endpoint.IsNetwork && req.Endpoint.HasCredential)
                 lease = NetworkShare.Connect(root, req.Endpoint.Credential!.UserName, PasswordFor(req.Endpoint, storedEndpoint, lang));
+            else if (stored?.AccountLender(req.Endpoint) is { } lender)
+                lease = NetworkShare.Connect(root, lender.Credential!.UserName, PasswordFor(lender, null, lang));
 
             var dir = new DirectoryInfo(path);
             if (!dir.Exists) return new PathListResult { Ok = true, Message = Loc.Tl(lang, "test.notfound") };
@@ -1576,13 +1579,17 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         try
         {
             var storedEndpoint = req.IsDestination ? StoredDestination(stored, req.Endpoint, -1) : StoredSource(stored, req.Endpoint, -1);
+            // A folder without an account is tried with the one the saved job's other folders on that server have.
+            var lender = req.Endpoint.IsNetwork && !req.Endpoint.HasCredential ? stored?.AccountLender(req.Endpoint) : null;
             if (req.Endpoint.IsNetwork && req.Endpoint.HasCredential)
                 lease = NetworkShare.Connect(path, req.Endpoint.Credential!.UserName, PasswordFor(req.Endpoint, storedEndpoint, lang));
+            else if (lender != null)
+                lease = NetworkShare.Connect(path, lender.Credential!.UserName, PasswordFor(lender, null, lang));
 
             if (Directory.Exists(path))
             {
                 // Reading and writing are tried apart: a share often lets an account read a folder it cannot write.
-                var account = req.Endpoint.HasCredential ? req.Endpoint.Credential!.UserName : Loc.Tl(lang, "test.account.computer");
+                var account = req.Endpoint.HasCredential ? req.Endpoint.Credential!.UserName : lender?.Credential!.UserName ?? Loc.Tl(lang, "test.account.computer");
                 try
                 {
                     using var e = Directory.EnumerateFileSystemEntries(path).GetEnumerator();
@@ -1761,11 +1768,14 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         try
         {
             var endpoints = job.Sources.Select((e, i) => (e, StoredSource(stored, e, i)))
-                .Concat(job.Destinations.Select((e, i) => (e, StoredDestination(stored, e, i))));
+                .Concat(job.Destinations.Select((e, i) => (e, StoredDestination(stored, e, i)))).ToList();
             foreach (var (e, s) in endpoints)
             {
-                if (e.IsNetwork && e.HasCredential)
-                    leases.Add(NetworkShare.Connect(e.Path, e.Credential!.UserName, PasswordFor(e, s, lang)));
+                if (!e.IsNetwork) continue;
+                // A folder without an account goes in with the one of another folder on the same server.
+                var (account, accountStored) = e.HasCredential ? (e, s) : endpoints.FirstOrDefault(o => ReferenceEquals(o.e, job.AccountLender(e)));
+                if (account != null)
+                    leases.Add(NetworkShare.Connect(e.Path, account.Credential!.UserName, PasswordFor(account, accountStored, lang)));
             }
             return leases;
         }

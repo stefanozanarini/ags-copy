@@ -29,7 +29,10 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
   into the same folder, or when a source and the destination overlap. Each source gets its own
   shadow copy, DFS links and versions folder, and one run covers them all: one progress bar,
   one log, one report. With a single source, its content goes into the destination itself, as
-  before.
+  before. A network folder left without an account uses the account of another folder of the
+  job on the same server (the list shows it as "agscopy (as the server's other folders)"): runs,
+  previews and the access check connect it with that account, so a password typed once serves
+  every share of a server.
 - **DFS namespaces**: a `\\domain\namespace\...` source is followed through its links.
   Robocopy sees DFS links as junctions, so `/XJ` would skip them, and the copy engine leaves
   reparse points out. AGS-Copy therefore asks the Windows DFS client which folders below the

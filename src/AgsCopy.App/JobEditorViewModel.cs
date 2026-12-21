@@ -100,8 +100,21 @@ public sealed class EndpointViewModel : ObservableObject
     /// <summary>The account column of the lists.</summary>
     public string AccountText => IsM365 ? M365Session.Name(_m365Account) ?? Loc.T("endpoint.m365.noaccount")
         : !IsRemote ? Loc.T("endpoint.account.local")
+        : _userName.Trim().Length == 0 && IsNetwork && _sharedAccount != null ? Loc.F("endpoint.account.shared", _sharedAccount)
         : _userName.Trim().Length == 0 ? Loc.T("endpoint.account.service")
         : _userName.Trim();
+
+    private string? _sharedAccount;
+
+    /// <summary>A share without an account: the user of another folder of the job on the same server, which runs go in with.</summary>
+    public string? SharedAccount
+    {
+        get => _sharedAccount;
+        set
+        {
+            if (Set(ref _sharedAccount, value)) OnPropertyChanged(nameof(AccountText));
+        }
+    }
 
     /// <summary>The row of the source list.</summary>
     public string Title => _path.Trim().Length == 0 ? Loc.T("sources.new") : IsM365 ? M365Label : PathUtil.NormalizeDir(_path);
@@ -336,6 +349,9 @@ public sealed class JobEditorViewModel : ObservableObject
         Destinations = new ObservableCollection<EndpointViewModel>(job.Destinations.Where(e => e.Path.Trim().Length > 0).Select(e => new EndpointViewModel(e)));
         Sources.CollectionChanged += (_, _) => OnPropertyChanged(nameof(IsMultiSource));
         Destinations.CollectionChanged += (_, _) => OnPropertyChanged(nameof(IsMultiDestination));
+        Sources.CollectionChanged += (_, _) => UpdateSharedAccounts();
+        Destinations.CollectionChanged += (_, _) => UpdateSharedAccounts();
+        UpdateSharedAccounts();
         _deleteExtrasFirst = job.Options.DeleteExtrasFirst;
         _mode = job.Mode;
 
@@ -455,6 +471,18 @@ public sealed class JobEditorViewModel : ObservableObject
     public bool IsMultiDestination => Destinations.Count > 1;
 
     public bool IsDestination(EndpointViewModel e) => Destinations.Contains(e);
+
+    /// <summary>Shares without an account show the account of another folder of the job on the same server (<see cref="CopyJob.AccountLender"/>).</summary>
+    private void UpdateSharedAccounts()
+    {
+        var all = Sources.Concat(Destinations).ToList();
+        foreach (var e in all)
+        {
+            var server = e.IsNetwork && e.UserName.Trim().Length == 0 ? PathUtil.Server(e.Path) : null;
+            e.SharedAccount = server == null ? null : all.FirstOrDefault(o => !ReferenceEquals(o, e) && o.IsNetwork && o.UserName.Trim().Length > 0
+                && string.Equals(PathUtil.Server(o.Path), server, StringComparison.OrdinalIgnoreCase))?.UserName.Trim();
+        }
+    }
 
     /// <summary>Adds an endpoint, or puts an edited copy in place of the one it was made from.</summary>
     public void Put(ObservableCollection<EndpointViewModel> list, EndpointViewModel? original, EndpointViewModel edited)
