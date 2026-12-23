@@ -106,7 +106,8 @@ public partial class ActivityWindow : Window
             Summary.Text += Loc.F(working.Count == 1 ? "activity.summary.threads.one" : "activity.summary.threads", working.Sum(p => p.Threads), working.Count);
         PhaseText.Text = a.Phase == null ? "" : Loc.F(a.Phase, a.PhaseDetail ?? "");
         CurrentText.Text = a.Current == null ? "" : Loc.F("activity.current", a.Current);
-        WalksList.ItemsSource = a.Walks.Select(w => (w.Compare
+        // A link search over with nothing found tells nothing: with many sources it only pushes the comparison down.
+        WalksList.ItemsSource = a.Walks.Where(w => w.Compare || !w.Done || w.Links > 0).Select(w => (w.Compare
                 ? Loc.F(w.Done ? "activity.compare.done" : "activity.compare", w.Source, Fmt.Count(w.Folders), Fmt.Count(w.FilesToCopy), Fmt.Bytes(w.BytesToCopy))
                 : Loc.F(w.Done ? "activity.walk.done" : "activity.walk", w.Source, Fmt.Count(w.Folders), Fmt.Count(w.Links)))
             + (w is { Done: false, Current: { } at } ? " " + Loc.F("activity.walk.at", at) : ""))
