@@ -631,6 +631,9 @@ public static class SyncEngine
                         while (queue.TryRead(out var c))
                         {
                             ct.ThrowIfCancellationRequested();
+                            // Found full by another thread, which is still asking for the free space before it
+                            // stops the run: no further copy is started meanwhile.
+                            if (Volatile.Read(ref _full) == 1) throw new OperationCanceledException(ct);
                             // Connections are opened by the threads that get work, not before.
                             source ??= openSource();
                             target ??= openTarget();
