@@ -2,9 +2,15 @@
 
 [![build](https://github.com/stefanozanarini/ags-copy/actions/workflows/build.yml/badge.svg)](https://github.com/stefanozanarini/ags-copy/actions/workflows/build.yml)
 
-Scheduled copies and backups for Windows. Local folders and Windows shares are copied with
-**robocopy**, wherever it can do the job. **SFTP** servers and **OneDrive / SharePoint** document
-libraries work too, as source or destination, through AGS-Copy's own copy engine. The interface is in Italian (default) and English.
+Scheduled copies and backups for Windows, run by a service and set up from a window laid out like
+Uranium Backup. Sources and destinations are local folders and disks, Windows shares, NAS, **SFTP**
+servers and **OneDrive / SharePoint** document libraries. AGS-Copy has its own copy engine, which
+keeps an index of the destination, compresses and **encrypts** (AES-256) what it writes, and
+reaches SFTP and Microsoft 365; between Windows folders and shares, when none of that is asked,
+it leaves the copy to **robocopy**. Around the copy: shadow copies of open files, versions of
+changed and deleted files, restores, archive checks, scripts before and after, HTML reports,
+export and import of the jobs, and a local HTTP API for monitoring consoles. The interface is in
+Italian (default) and English.
 
 - **One window, laid out like Uranium Backup.** The jobs are on the left, as a tree. Each job shows
   its state, the next run and a progress bar, and opens into four pages:
