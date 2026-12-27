@@ -10,6 +10,13 @@ public sealed class ServiceSettings
     /// <summary>Language of reports and run notes: the last one an administrator used in the GUI.</summary>
     public string Language { get; set; } = "it";
 
+    /// <summary>The HTTP API for other programs, on 127.0.0.1 only (<see cref="ApiServer"/>). Off until switched on.</summary>
+    public bool ApiEnabled { get; set; }
+
+    public int ApiPort { get; set; } = DefaultApiPort;
+
+    public const int DefaultApiPort = 47800;
+
     public static ServiceSettings Load()
     {
         try

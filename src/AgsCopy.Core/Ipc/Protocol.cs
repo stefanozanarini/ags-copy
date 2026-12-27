@@ -54,6 +54,12 @@ public static class Commands
     public const string NetSave = "net.save";
     public const string NetDelete = "net.delete";
     public const string NetTest = "net.test";
+    public const string ExportJobs = "jobs.export";
+    public const string ImportJobs = "jobs.import";
+    public const string ApiSettings = "api.settings";
+    public const string ApiSave = "api.save";
+    public const string ApiKeyCreate = "api.key.create";
+    public const string ApiKeyDelete = "api.key.delete";
 
     public static bool IsReadOnly(string command) => command is Status or ListJobs or History;
 }

@@ -197,7 +197,7 @@ public class LocalizationTests
     {
         var root = RepoRoot();
         var used = new HashSet<string>();
-        var literal = new Regex("\"((?:rep|val|sum|sched|prev|preview|err|test|log|tray|main|editor|endpoint|general|source|destination|mode|options|props|kind|schedule|summary|step|history|col|outcome|trigger|run|update|layout|portable|options|restore|sources|destinations|list|page|activity)\\.[A-Za-z0-9_.]*[A-Za-z0-9_])\"");
+        var literal = new Regex("\"((?:rep|val|sum|sched|prev|preview|err|test|log|tray|main|editor|endpoint|general|source|destination|mode|options|props|kind|schedule|summary|step|history|col|outcome|trigger|run|update|layout|portable|options|restore|sources|destinations|list|page|activity|net|api|transfer|import|script)\\.[A-Za-z0-9_.]*[A-Za-z0-9_])\"");
         var markup = new Regex(@"\{l:T ([A-Za-z0-9_.]+)\}");
         foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.*", SearchOption.AllDirectories))
         {
@@ -215,11 +215,15 @@ public class LocalizationTests
         used.UnionWith(Enum.GetNames<FileProperties>().Select(n => "sum.props." + n));
         used.UnionWith(Enum.GetNames<VersionReason>().Select(n => "rep.reason." + n));
         used.UnionWith(Enum.GetNames<LayoutFate>().Select(n => "layout.fate." + n));
+        used.UnionWith(Enum.GetNames<AgsCopy.Core.Sync.CryptDamage>().Where(n => n != "None").Select(n => "check.crypt." + n));
+        used.UnionWith(Enum.GetNames<AgsCopy.Core.Ipc.ApiScope>().Select(n => "api.scope." + n));
+        used.UnionWith(new[] { "before", "after" }.Select(n => "script." + n));
         used.UnionWith(new[] { 2, 3, 5, 32, 33, 53, 64, 67, 112, 121, 1219, 1326 }.Select(c => "rep.err." + c));
 
         var it = Loc.Table("it");
         Assert.True(used.Count > 100, "the scan found too few keys: " + used.Count);
-        Assert.Empty(used.Where(k => !it.ContainsKey(k)).OrderBy(k => k));
+        var missing = used.Where(k => !it.ContainsKey(k)).OrderBy(k => k).ToList();
+        Assert.True(missing.Count == 0, "Missing: " + string.Join(" ", missing));
     }
 
     private static string RepoRoot()

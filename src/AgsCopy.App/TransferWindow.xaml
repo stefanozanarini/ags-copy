@@ -1,0 +1,63 @@
+<Window x:Class="AgsCopy.App.TransferWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="clr-namespace:AgsCopy.App"
+        Style="{StaticResource AppWindow}"
+        Width="760" Height="600" MinWidth="560" MinHeight="420"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="16,10">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="GoButton" Style="{StaticResource PrimaryButton}" Click="Go_Click" />
+                <Button Content="{l:T net.close}" IsCancel="True" />
+            </StackPanel>
+        </Border>
+        <Grid Margin="24,18">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <StackPanel>
+                <TextBlock x:Name="Heading" Style="{StaticResource SectionTitle}" />
+                <TextBlock x:Name="Hint" Style="{StaticResource Hint}" TextWrapping="Wrap" />
+            </StackPanel>
+
+            <ListView x:Name="Jobs" Grid.Row="1" Margin="0,8,0,8">
+                <ListView.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Margin="0,4">
+                            <CheckBox IsChecked="{Binding Selected}" IsEnabled="{Binding Selectable}" FontWeight="SemiBold" Content="{Binding Name}" />
+                            <TextBlock Text="{Binding Paths}" Foreground="{StaticResource Muted}" Margin="20,0,0,0" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding Scripts}" Foreground="{StaticResource Warning}" Margin="20,2,0,0" TextWrapping="Wrap"
+                                       Visibility="{Binding HasScripts, Converter={StaticResource BoolToVis}}" />
+                            <TextBlock Text="{Binding ToDo}" Foreground="{StaticResource Muted}" Margin="20,2,0,0" TextWrapping="Wrap"
+                                       Visibility="{Binding HasToDo, Converter={StaticResource BoolToVis}}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+
+            <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0">
+                <StackPanel>
+                    <CheckBox x:Name="PasswordsBox" FontWeight="SemiBold" Checked="Passwords_Changed" Unchecked="Passwords_Changed" />
+                    <TextBlock x:Name="PasswordsHint" Style="{StaticResource Hint}" Margin="20,2,0,4" TextWrapping="Wrap" />
+                    <Grid x:Name="PasswordGrid" Margin="20,4,0,0" HorizontalAlignment="Left">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="240" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="{l:T transfer.password}" VerticalAlignment="Center" Margin="0,0,10,4" />
+                        <PasswordBox x:Name="FilePassword" Grid.Column="1" Margin="0,0,0,4" />
+                        <TextBlock x:Name="ConfirmLabel" Grid.Row="1" Text="{l:T options.encrypt.confirm}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                        <PasswordBox x:Name="FileConfirm" Grid.Row="1" Grid.Column="1" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </DockPanel>
+</Window>

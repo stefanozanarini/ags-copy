@@ -437,6 +437,12 @@ public sealed class JobEditorViewModel : ObservableObject
         UseShadowCopy = o.UseShadowCopy;
         KeepVersions = o.KeepVersions;
         Compress = o.Compress;
+        Encrypt = o.Encrypt;
+        _encryption = job.Encryption;
+        ScriptBefore = job.Scripts.Before ?? "";
+        ScriptAfter = job.Scripts.After ?? "";
+        ScriptTimeout = job.Scripts.TimeoutMinutes;
+        StopIfBeforeFails = job.Scripts.StopIfBeforeFails;
         VersionRetentionDays = o.VersionRetentionDays;
         ExcludeOlder = o.ExcludeOlder;
         SkipJunctions = o.SkipJunctions;
@@ -661,6 +667,40 @@ public sealed class JobEditorViewModel : ObservableObject
     public bool UseShadowCopy { get; set; }
     public bool Compress { get; set; }
 
+    public bool Encrypt { get; set; }
+
+    private JobEncryption? _encryption;
+
+    /// <summary>Typed in the two PasswordBoxes (which cannot be bound); sent once with the save.</summary>
+    public string EncryptionPassword { get; set; } = "";
+    public string EncryptionConfirm { get; set; } = "";
+
+    /// <summary>Whether a password is stored, and since when; the password itself never comes back.</summary>
+    public string EncryptionStatus => _encryption is { HasPassword: true } e
+        ? Loc.F("options.encrypt.stored", e.ChangedUtc?.ToLocalTime().ToString("g", Loc.Culture) ?? "?")
+        : Loc.T("options.encrypt.none");
+
+    /// <summary>What is wrong with the passwords typed, before the job is saved.</summary>
+    public string? EncryptionError() =>
+        EncryptionPassword.Length == 0 && EncryptionConfirm.Length == 0 ? null
+        : EncryptionPassword != EncryptionConfirm ? Loc.T("err.encrypt.mismatch")
+        : EncryptionPassword.Length < 8 ? Loc.T("err.encrypt.short")
+        : null;
+
+    /// <summary>After a save: the password is stored, the boxes are emptied.</summary>
+    public void EncryptionSaved(CopyJob saved)
+    {
+        _encryption = saved.Encryption;
+        _original.Encryption = saved.Encryption;
+        EncryptionPassword = EncryptionConfirm = "";
+        OnPropertyChanged(nameof(EncryptionStatus));
+    }
+
+    public string ScriptBefore { get; set; } = "";
+    public string ScriptAfter { get; set; } = "";
+    public int ScriptTimeout { get; set; } = 30;
+    public bool StopIfBeforeFails { get; set; } = true;
+
     public bool KeepVersions
     {
         get => _keepVersions;
@@ -826,6 +866,19 @@ public sealed class JobEditorViewModel : ObservableObject
         o.UseShadowCopy = UseShadowCopy;
         o.KeepVersions = KeepVersions;
         o.Compress = Compress;
+        o.Encrypt = Encrypt;
+        if (EncryptionPassword.Length > 0)
+        {
+            job.Encryption ??= new JobEncryption();
+            job.Encryption.Password = EncryptionPassword;
+        }
+        job.Scripts = new JobScripts
+        {
+            Before = string.IsNullOrWhiteSpace(ScriptBefore) ? null : ScriptBefore.Trim(),
+            After = string.IsNullOrWhiteSpace(ScriptAfter) ? null : ScriptAfter.Trim(),
+            TimeoutMinutes = ScriptTimeout,
+            StopIfBeforeFails = StopIfBeforeFails,
+        };
         o.VersionRetentionDays = VersionRetentionDays;
         o.ExcludeOlder = ExcludeOlder;
         o.SkipJunctions = SkipJunctions;

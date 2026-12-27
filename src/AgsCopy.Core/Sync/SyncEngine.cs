@@ -11,6 +11,10 @@ public sealed class SyncSettings
 {
     public CopyMode Mode { get; init; }
     public bool Compress { get; init; }
+
+    /// <summary>Every file written encrypted with this key (<see cref="AgsCrypt"/>); null for plain copies.</summary>
+    public CryptKey? Encryption { get; init; }
+
     public bool KeepVersions { get; init; }
     public DateTime StartLocal { get; init; } = DateTime.Now;
     /// <summary>Copy threads, each with its own connections.</summary>
@@ -479,7 +483,7 @@ public static class SyncEngine
                 return;
             }
 
-            var c = SyncPlan.Compare(source, destination, settings.Compress);
+            var c = SyncPlan.Compare(source, destination, settings.Compress, settings.Encryption != null);
             Interlocked.Add(ref unchanged, c.Unchanged);
             Interlocked.Add(ref unchangedBytes, c.UnchangedBytes);
             Interlocked.Add(ref unchangedStored, c.UnchangedStored);
@@ -653,7 +657,7 @@ public static class SyncEngine
                     var overwrite = c.Overwrite || (trusted && settings.KeepVersions && target.FileExists(c.Target));
                     if (overwrite && settings.KeepVersions && !Archive(target, c.Target, VersionReason.Overwritten, false))
                         break; // never overwrite what could not be kept
-                    stored = Copy(source, target, c, ct);
+                    stored = Copy(source, target, c, settings.Encryption, ct);
                     ok = true;
                     break;
                 }
@@ -707,7 +711,7 @@ public static class SyncEngine
                 }
                 index?.Put(new SyncEntry(c.Target, false, c.Source.Size, c.Source.ModifiedUtc));
                 progress.AddFile(c.Source.Size);
-                log($"{(c.Overwrite ? "Newer" : "New File")}\t{c.Source.Size}\t{source.Display(c.Source.Relative)}{(c.Compressed ? "\t→ " + Compression.Suffix : "")}");
+                log($"{(c.Overwrite ? "Newer" : "New File")}\t{c.Source.Size}\t{source.Display(c.Source.Relative)}{(c.Compressed || c.Encrypted ? "\t→ " + (c.Compressed ? Compression.Suffix : "") + (c.Encrypted ? AgsCrypt.Suffix : "") : "")}");
             }
             else
             {
@@ -1022,7 +1026,7 @@ public static class SyncEngine
     }
 
     /// <returns>The bytes written to the destination.</returns>
-    private static long Copy(ISourceStore source, ITargetStore target, SyncCopy c, CancellationToken ct)
+    private static long Copy(ISourceStore source, ITargetStore target, SyncCopy c, CryptKey? key, CancellationToken ct)
     {
         var temp = c.Target + TempSuffix;
         try
@@ -1031,14 +1035,19 @@ public static class SyncEngine
             using (var input = source.OpenRead(c.Source.Relative))
             using (var output = new CountingStream(target.Create(temp)))
             {
-                if (c.Compressed)
+                // Compressed first, then encrypted: encrypted data does not compress.
+                using (var sealedOutput = c.Encrypted ? AgsCrypt.Encrypt(output, key ?? throw new InvalidOperationException("No encryption key.")) : null)
                 {
-                    using (var gzip = AgsGzip.Create(output))
-                        input.CopyToAsync(gzip, 1 << 16, ct).GetAwaiter().GetResult();
-                }
-                else
-                {
-                    input.CopyToAsync(output, 1 << 16, ct).GetAwaiter().GetResult();
+                    var plain = sealedOutput ?? output;
+                    if (c.Compressed)
+                    {
+                        using (var gzip = AgsGzip.Create(plain))
+                            input.CopyToAsync(gzip, 1 << 16, ct).GetAwaiter().GetResult();
+                    }
+                    else
+                    {
+                        input.CopyToAsync(plain, 1 << 16, ct).GetAwaiter().GetResult();
+                    }
                 }
                 written = output.Written;
             }

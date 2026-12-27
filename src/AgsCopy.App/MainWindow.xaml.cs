@@ -282,6 +282,7 @@ public partial class MainWindow : Window
                      new HistoryWindow(job.Id, job.Name),
                      new ActivityWindow(job.Id, job.Name),
                      new NetworkAccountsWindow(null, choose: true),
+                     new ApiWindow(),
                  })
         {
             w.Owner = this;
@@ -384,6 +385,23 @@ public partial class MainWindow : Window
             Ui.Error(this, ex);
         }
     }
+
+    private void Export_Click(object sender, RoutedEventArgs e)
+    {
+        if (_rows.Count == 0)
+        {
+            Ui.Error(this, Loc.T("transfer.export.empty"));
+            return;
+        }
+        TransferWindow.Export(this, _rows.Select(r => (r.Id, r.Name, r.Source, r.Destination)), Selected?.Id);
+    }
+
+    private async void Import_Click(object sender, RoutedEventArgs e)
+    {
+        if (await TransferWindow.ImportAsync(this)) await RefreshAsync();
+    }
+
+    private void Api_Click(object sender, RoutedEventArgs e) => new ApiWindow { Owner = this }.ShowDialog();
 
     private void NetworkAccounts_Click(object sender, RoutedEventArgs e) => new NetworkAccountsWindow(null, choose: false) { Owner = this }.ShowDialog();
 

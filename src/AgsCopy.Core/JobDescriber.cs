@@ -90,6 +90,10 @@ public static class JobDescriber
         if (sources.Any(x => x.IsM365) || job.Destinations.Any(x => x.IsM365)) Add(SummaryLevel.Warning, "sum.engine.m365");
         else if (sftp) Add(SummaryLevel.Warning, "sum.engine.sftp");
         if (o.Compress) Add(SummaryLevel.Info, job.Destinations.Any(x => x.IsUrl) ? "sum.compress.gz" : "sum.compress", Compression.Suffix);
+        if (o.Encrypt) Add(SummaryLevel.Warning, "sum.encrypt", AgsCopy.Core.Sync.AgsCrypt.Suffix);
+        if (!string.IsNullOrWhiteSpace(job.Scripts.Before))
+            Add(SummaryLevel.Info, job.Scripts.StopIfBeforeFails ? "sum.script.before.stop" : "sum.script.before", job.Scripts.Before!.Trim());
+        if (!string.IsNullOrWhiteSpace(job.Scripts.After)) Add(SummaryLevel.Info, "sum.script.after", job.Scripts.After!.Trim());
         if (o.ExcludeFiles.Count > 0) Add(SummaryLevel.Info, "sum.xf", string.Join(", ", o.ExcludeFiles));
         if (o.ExcludeOfficeTemp) Add(SummaryLevel.Info, "sum.officetemp");
         if (o.ExcludeDirectories.Count > 0) Add(SummaryLevel.Info, "sum.xd", string.Join(", ", o.ExcludeDirectories));

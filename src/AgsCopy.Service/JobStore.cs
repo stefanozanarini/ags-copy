@@ -49,6 +49,7 @@ public sealed class JobStore
             }
             for (var i = 0; i < job.Destinations.Count; i++)
                 job.Destinations[i].Credential = Protect(job.Destinations[i], JobExecutor.StoredDestination(existing, job.Destinations[i], i), lang);
+            job.Encryption = EncryptionKeys.Protect(job, existing?.Encryption, lang);
             job.CreatedUtc = existing?.CreatedUtc ?? DateTime.UtcNow;
             job.ModifiedUtc = DateTime.UtcNow;
 
@@ -80,6 +81,20 @@ public sealed class JobStore
         foreach (var j in _jobs.ToList()) Changed?.Invoke(j.Id);
     }
 
+    /// <summary>Adds an imported job as it is: its passwords already encrypted here, by <see cref="JobTransfer"/>.</summary>
+    public void Add(CopyJob job)
+    {
+        lock (_lock)
+        {
+            job = Json.Clone(job);
+            job.CreatedUtc = job.ModifiedUtc = DateTime.UtcNow;
+            _jobs.Add(job);
+            Persist();
+        }
+        _log.LogInformation("Job {Name} ({Id}) imported", job.Name, job.Id);
+        Changed?.Invoke(job.Id);
+    }
+
     public bool Delete(Guid id)
     {
         bool removed;
@@ -103,6 +118,13 @@ public sealed class JobStore
             c.HasPrivateKey = !string.IsNullOrEmpty(c.ProtectedPrivateKey);
             c.ProtectedPassword = c.ProtectedPrivateKey = null;
             c.Password = c.PrivateKey = null;
+        }
+        if (copy.Encryption is { } e)
+        {
+            e.HasPassword = !string.IsNullOrEmpty(e.ProtectedPassword);
+            e.Password = e.ProtectedPassword = null;
+            // How many there were, not what they are: Save takes them from the stored job.
+            foreach (var p in e.Previous) p.ProtectedPassword = "";
         }
         return copy;
     }

@@ -24,6 +24,9 @@ public sealed class PipeServer(
     RestoreManager restore,
     M365Accounts m365,
     NetworkAccounts network,
+    JobTransfer transfer,
+    ApiKeys apiKeys,
+    ApiServer api,
     ILogger<PipeServer> log) : BackgroundService
 {
     private static readonly string Version =
@@ -270,6 +273,40 @@ public sealed class PipeServer(
                 return await Task.Run(() => network.Test(r.Id, store.All(), lang), ct);
             }
 
+            case Commands.ExportJobs:
+                return transfer.Export(P<JobExportRequest>(), lang);
+
+            case Commands.ImportJobs:
+            {
+                var r = P<JobImportRequest>();
+                return await Task.Run(() => transfer.Import(r, lang), ct);
+            }
+
+            case Commands.ApiSettings:
+                return ApiSettings();
+
+            case Commands.ApiSave:
+            {
+                var r = P<ApiSaveRequest>();
+                if (r.Port is < 1024 or > 65535) throw new ServiceException(Loc.Tl(lang, "err.api.port"));
+                lock (settings)
+                {
+                    settings.ApiEnabled = r.Enabled;
+                    settings.ApiPort = r.Port;
+                    settings.Save();
+                }
+                api.Restart();
+                await Task.Delay(500, ct); // time to listen, so the answer can say whether it does
+                return ApiSettings();
+            }
+
+            case Commands.ApiKeyCreate:
+                return apiKeys.Create(P<ApiKeyCreateRequest>(), lang);
+
+            case Commands.ApiKeyDelete:
+                apiKeys.Delete(P<ApiKeyRequest>().Id);
+                return null;
+
             case Commands.PauseScheduler:
                 scheduler.Paused = P<BoolRequest>().Value;
                 return null;
@@ -291,36 +328,21 @@ public sealed class PipeServer(
         reports.RebuildIndex();
     }
 
-    private ServiceStatus Status()
+    private ApiSettingsResponse ApiSettings()
     {
-        var status = new ServiceStatus { Version = Version, SchedulerPaused = scheduler.Paused };
-        foreach (var job in store.All())
-        {
-            var running = executor.Running(job.Id);
-            status.Jobs.Add(new JobStatus
+        lock (settings)
+            return new ApiSettingsResponse
             {
-                Id = job.Id,
-                Name = job.Name,
-                Enabled = job.Enabled,
-                Mode = job.Mode,
-                Source = job.SourceSummary,
-                Destination = job.DestinationSummary,
-                Schedule = job.Schedule,
-                Running = running != null,
-                RunStartedUtc = running?.Record.StartUtc,
-                ProgressFiles = running?.Files ?? 0,
-                ProgressBytes = running?.Bytes ?? 0,
-                TotalFiles = running?.TotalFiles ?? 0,
-                TotalBytes = running?.TotalBytes ?? 0,
-                Scanning = running?.Scanning ?? false,
-                CountsOnly = running is { TotalsKnown: false },
-                Current = running?.Current(),
-                NextRunLocal = scheduler.NextRun(job),
-                LastRun = running == null ? history.Last(job.Id) : history.List(job.Id, 2).Skip(1).FirstOrDefault(),
-            });
-        }
-        return status;
+                Available = ApiServer.Available,
+                Enabled = settings.ApiEnabled,
+                Port = settings.ApiPort,
+                Url = ApiServer.UrlFor(settings.ApiPort),
+                Error = settings.ApiEnabled ? api.Error : null,
+                Keys = apiKeys.List(),
+            };
     }
+
+    private ServiceStatus Status() => StatusBuilder.Build(store, history, executor, scheduler, Version);
 
     /// <summary>
     /// Whether the process at the other end runs elevated as an administrator. Looking at its

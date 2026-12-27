@@ -38,13 +38,13 @@ public sealed class StreamingSyncTests : IDisposable
 
     /// <summary>A run as the service makes it: the index loaded, used (or checked in full) and saved.</summary>
     private async Task<SyncResult> Run(CopyJob job, bool extrasFirst = false, Func<ISourceStore>? source = null, DateTime? now = null, bool versions = false,
-        int retries = 0, List<string>? log = null, SyncWalkProgress? progress = null, Func<ITargetStore>? target = null)
+        int retries = 0, List<string>? log = null, SyncWalkProgress? progress = null, Func<ITargetStore>? target = null, CryptKey? key = null)
     {
         var index = DestinationIndex.Load(IndexFile) ?? new DestinationIndex();
         var walk = new SyncWalk { Exclusions = new Exclusions(job), Threads = 4, Index = index, Verify = index.NeedsVerify(now ?? DateTime.UtcNow), Progress = progress ?? new() };
         var result = await SyncEngine.RunAsync(walk, source ?? (() => new LocalSource(Src)), target ?? (() => new LocalTarget(Dst)), new SyncSettings
         {
-            Mode = job.Mode, Compress = job.Options.Compress, Threads = 3, Retries = retries, RetryWaitSeconds = 0, ExtrasFirst = extrasFirst, KeepVersions = versions,
+            Mode = job.Mode, Compress = job.Options.Compress, Encryption = key, Threads = 3, Retries = retries, RetryWaitSeconds = 0, ExtrasFirst = extrasFirst, KeepVersions = versions,
             StartLocal = new DateTime(2026, 2, 1, 22, 0, 0),
         }, new ProgressCounter("x"), line => { if (log != null) lock (log) log.Add(line); }, default);
         Assert.True(walk.Progress.Done);
@@ -57,6 +57,59 @@ public sealed class StreamingSyncTests : IDisposable
         for (var d = 0; d < folders; d++)
             for (var f = 0; f < files; f++)
                 Write(Src, $"d{d % 5}/sub{d}/f{f}.txt", $"{d}-{f}");
+    }
+
+    [Fact]
+    public async Task Encrypted_backups_hold_nothing_readable_and_come_back_whole()
+    {
+        var key = CryptKey.Derive("una password lunga", CryptKey.NewSalt(), 1000);
+        var big = string.Concat(Enumerable.Repeat("riga di un documento riservato\n", 20000));
+        Write(Src, "doc/contratto.txt", big);
+        Write(Src, "doc/foto.jpg", "jpeg bytes");
+        Write(Src, "note.txt", "segreto");
+        // A plain copy left by an earlier unencrypted backup: a mirror must not keep it.
+        Write(Dst, "note.txt", "segreto");
+
+        var r = await Run(Job(CopyMode.Mirror, compress: true), key: key);
+        Assert.Equal(3, r.FilesCopied);
+        var files = Directory.GetFiles(Dst, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(Dst, f).Replace('\\', '/')).Order().ToList();
+        Assert.Equal(["doc/contratto.txt.gz.agsenc", "doc/foto.jpg.agsenc", "note.txt.gz.agsenc"], files);
+        foreach (var f in Directory.GetFiles(Dst, "*", SearchOption.AllDirectories))
+            Assert.DoesNotContain("segret", System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(f)));
+        Assert.True(new FileInfo(Path.Combine(Dst, "doc", "contratto.txt.gz.agsenc")).Length < big.Length / 10); // compressed before
+
+        // Unchanged: nothing copied again, though the sizes differ.
+        r = await Run(Job(CopyMode.Mirror, compress: true), key: key, now: DateTime.UtcNow.AddDays(30));
+        Assert.Equal(0, r.FilesCopied);
+        Assert.Equal(3, r.FilesSkipped);
+
+        // Restore with the key gives back the names and the bytes.
+        var browser = new RestoreBrowser(new LocalSource(Dst), (_, _) => [key]);
+        Assert.Equal(["doc", "note.txt"], browser.List(RestorePoint.Current, "").Select(i => i.Name).ToList());
+        var back = Path.Combine(_root, "back");
+        var restored = browser.Restore(RestorePoint.Current, ["doc", "note.txt"], back, false, new ProgressCounter("r"), _ => { }, default);
+        Assert.Empty(restored.Errors);
+        Assert.Equal(big, File.ReadAllText(Path.Combine(back, "doc", "contratto.txt")));
+        Assert.Equal("jpeg bytes", File.ReadAllText(Path.Combine(back, "doc", "foto.jpg")));
+        Assert.Equal(T0, File.GetLastWriteTimeUtc(Path.Combine(back, "note.txt")));
+
+        // Without the password nothing comes back, and nothing half-written is left.
+        var noKey = new RestoreBrowser(new LocalSource(Dst));
+        var failed = noKey.Restore(RestorePoint.Current, ["note.txt"], Path.Combine(_root, "nokey"), false, new ProgressCounter("r"), _ => { }, default);
+        Assert.Single(failed.Errors);
+        Assert.Empty(Directory.GetFiles(Path.Combine(_root, "nokey"), "*", SearchOption.AllDirectories));
+
+        // The archive check authenticates every file and finds the one changed on the disk.
+        var check = ArchiveCheck.Run(() => new LocalTarget(Dst), 2, d => d.ToString(), (_, _) => { }, _ => { }, default, (_, _) => [key]);
+        Assert.Equal(3, check.Checked);
+        Assert.Equal(0, check.Damaged);
+        var stored = Path.Combine(Dst, "doc", "foto.jpg.agsenc");
+        var bytes = File.ReadAllBytes(stored);
+        bytes[^3] ^= 0x40;
+        File.WriteAllBytes(stored, bytes);
+        check = ArchiveCheck.Run(() => new LocalTarget(Dst), 2, d => d.ToString(), (_, _) => { }, _ => { }, default, (_, _) => [key]);
+        Assert.Equal(1, check.Damaged);
+        Assert.True(File.Exists(stored + ArchiveCheck.DamagedSuffix));
     }
 
     [Fact]

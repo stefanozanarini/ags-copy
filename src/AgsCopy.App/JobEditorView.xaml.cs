@@ -190,21 +190,34 @@ public partial class JobEditorView : UserControl
         await SaveAsync();
     }
 
+    private void EncryptPassword_Changed(object sender, RoutedEventArgs e)
+    {
+        _vm.EncryptionPassword = EncryptPassword.Password;
+        _vm.EncryptionConfirm = EncryptConfirm.Password;
+        ShowDirty();
+    }
+
     /// <summary>Validates and saves the job; false when it was not saved (the user has been told why).</summary>
     public async Task<bool> SaveAsync()
     {
         var job = _vm.ToJob();
         var errors = JobValidator.Validate(job);
+        if (_vm.EncryptionError() is { } encryption) errors.Insert(0, encryption);
         if (errors.Count > 0)
         {
             Ui.Error(Owner, string.Join(Environment.NewLine, errors));
             return false;
         }
+        // A new password for files already written with another: those stay readable with the old one, which the service keeps.
+        if (job.Options.Encrypt && _vm.EncryptionPassword.Length > 0 && !Ui.Confirm(Owner, Loc.T("options.encrypt.remember")))
+            return false;
 
         SaveButton.IsEnabled = false;
         try
         {
             var saved = await PipeClient.CallAsync<CopyJob>(Commands.SaveJob, job);
+            if (saved != null) _vm.EncryptionSaved(saved);
+            EncryptPassword.Password = EncryptConfirm.Password = "";
             _vm.MarkSaved();
             ShowDirty();
             Saved?.Invoke(saved ?? job);

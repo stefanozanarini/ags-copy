@@ -305,6 +305,21 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         {
             // The network accounts' passwords, and the account of a server's other folders for those without one.
             job = network.Apply(job, lang).WithSharedAccounts();
+            // Before the connections: a script may wake a NAS or mount a disk.
+            if (record.Trigger != RunTrigger.Verify && !string.IsNullOrWhiteSpace(job.Scripts.Before))
+            {
+                rj.SetPhase("activity.phase.script.before");
+                if (!await RunScriptAsync(job, record, "before", job.Scripts.Before!, logDir, stamp, parts, notes, lang, ct))
+                {
+                    if (job.Scripts.StopIfBeforeFails)
+                    {
+                        record.Outcome = RunOutcome.Failed;
+                        notes.Add(Loc.Fl(lang, "run.script.before.stopped"));
+                        return;
+                    }
+                    record.Outcome = Worse(record.Outcome, RunOutcome.Warning);
+                }
+            }
             rj.SetPhase("activity.phase.connect");
             leases.AddRange(await ConnectWaitingAsync(job, rj, notes, lang, ct));
             if (record.Trigger == RunTrigger.Verify)
@@ -441,8 +456,25 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             }
             foreach (var l in leases) l.Dispose();
             if (notes.Count > 0) record.Message = string.Join(" ", notes);
-            record.EndUtc = DateTime.UtcNow;
             if (record.Outcome == RunOutcome.Running) record.Outcome = RunOutcome.Failed;
+            // After the copy whatever its outcome, the folders already let go (a script may eject a disk).
+            if (record.Trigger != RunTrigger.Verify && !string.IsNullOrWhiteSpace(job.Scripts.After))
+            {
+                rj.SetPhase("activity.phase.script.after");
+                try
+                {
+                    if (!await RunScriptAsync(job, record, "after", job.Scripts.After!, logDir, stamp, parts, notes, lang, CancellationToken.None)
+                        && record.Outcome == RunOutcome.Success)
+                        record.Outcome = RunOutcome.Warning;
+                }
+                catch (Exception e)
+                {
+                    notes.Add(Loc.Fl(lang, "run.script.failed", Loc.Tl(lang, "script.after"), e.Message));
+                    log.LogError(e, "Job {Name}: script after failed", job.Name);
+                }
+                if (notes.Count > 0) record.Message = string.Join(" ", notes);
+            }
+            record.EndUtc = DateTime.UtcNow;
             // A run stopped half-way never adds up the part it was in: what that part copied is in the live counters.
             if (record.Outcome is RunOutcome.Cancelled or RunOutcome.Failed)
             {
@@ -505,6 +537,38 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             rj.Cancel.Dispose();
             log.LogInformation("Job {Name} finished: {Outcome}, exit code {Code}", job.Name, record.Outcome, record.ExitCode);
         }
+    }
+
+    /// <summary>
+    /// Runs a script of the job; its output goes to the run's log, a note says how it ended. False when it failed
+    /// (exit code other than 0, too long, or could not start).
+    /// </summary>
+    private async Task<bool> RunScriptAsync(CopyJob job, RunRecord record, string phase, string command, string logDir, string stamp,
+        List<(string Label, string Command, string File)> parts, List<string> notes, string? lang, CancellationToken ct)
+    {
+        var name = Loc.Tl(lang, "script." + phase);
+        var file = Path.Combine(logDir, $"{stamp}-script-{phase}.part");
+        parts.Add(("script " + phase, command, file));
+        ScriptResult r;
+        try
+        {
+            var timeout = TimeSpan.FromMinutes(Math.Clamp(job.Scripts.TimeoutMinutes, 1, JobScripts.MaxTimeoutMinutes));
+            r = await ScriptRunner.RunAsync(command, ScriptRunner.Variables(job, record, phase), timeout, ct);
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        {
+            notes.Add(Loc.Fl(lang, "run.script.failed", name, e.Message));
+            log.LogError(e, "Job {Name}: script {Phase} could not start", job.Name, phase);
+            return false;
+        }
+        File.WriteAllText(file, string.Join(Environment.NewLine, r.Output.Split('\n').Select(l => "> " + l.TrimEnd('\r'))) + Environment.NewLine
+            + $"(exit code {(r.TimedOut ? "-" : r.ExitCode)}, {r.Duration.TotalSeconds:0} s{(r.TimedOut ? ", stopped: too long" : "")})", new UTF8Encoding(true));
+        log.LogInformation("Job {Name}: script {Phase} ended with {Code} in {Seconds:0} s", job.Name, phase, r.ExitCode, r.Duration.TotalSeconds);
+        if (r.Ok) return true;
+        var last = r.Output.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0);
+        notes.Add(r.TimedOut ? Loc.Fl(lang, "run.script.timeout", name, job.Scripts.TimeoutMinutes)
+            : Loc.Fl(lang, "run.script.exit", name, r.ExitCode ?? -1, last ?? ""));
+        return false;
     }
 
     /// <summary>The worse of two outcomes; Running stands for "nothing yet".</summary>
@@ -971,6 +1035,11 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             note = Loc.Fl(lang, job.Options.Compress ? $"run.engine.{kind}.gz" : $"run.engine.{kind}");
             return true;
         }
+        if (job.Options.Encrypt)
+        {
+            note = Loc.Fl(lang, "run.engine.enc");
+            return true;
+        }
         if (!job.Options.Compress || NtfsCompression.Supported(dst)) return false;
         note = Loc.Fl(lang, "run.engine.gz");
         return true;
@@ -1017,7 +1086,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             return SyncEngine.Scan(openTarget, walkers, exclusions, true, ct);
         }, ct);
         Task.WaitAll([source, destination], ct);
-        return SyncPlan.Build(source.Result, destination.Result, job.Options.Compress);
+        return SyncPlan.Build(source.Result, destination.Result, job.Options.Compress, job.Options.Encrypt);
     }
 
     private async Task<SyncResult> RunEngineAsync(SourceRun run, RunningJob rj, DateTime startLocal, string partFile,
@@ -1078,6 +1147,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             {
                 Mode = job.Mode,
                 Compress = job.Options.Compress,
+                Encryption = EncryptionKeys.Current(job, lang),
                 KeepVersions = job.Options.KeepVersions,
                 StartLocal = startLocal,
                 Threads = run.Threads,
@@ -1711,7 +1781,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
                 {
                     counter.AddFile(size);
                     lock (activity) activity.Current = path;
-                }, Log, ct);
+                }, Log, ct, EncryptionKeys.Lookup(job), damage => Loc.Tl(lang, "check.crypt." + damage));
             }
             finally
             {

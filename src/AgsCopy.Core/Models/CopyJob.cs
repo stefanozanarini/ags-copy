@@ -46,6 +46,15 @@ public sealed class CopyJob
     public CopyOptions Options { get; set; } = new();
     public Schedule Schedule { get; set; } = new();
 
+    /// <summary>Commands run before and after each run.</summary>
+    public JobScripts Scripts { get; set; } = new();
+
+    /// <summary>
+    /// The password the engine encrypts with (<see cref="CopyOptions.Encrypt"/>), and those it encrypted with
+    /// before, kept for restores. Stays when encryption is turned off: the files written encrypted still need it.
+    /// </summary>
+    public JobEncryption? Encryption { get; set; }
+
     /// <summary>
     /// The user ticked "I understand files will be deleted". Required for Mirror.
     /// </summary>
@@ -311,6 +320,12 @@ public sealed class CopyOptions
     public bool Compress { get; set; }
 
     /// <summary>
+    /// Every file is written encrypted (AES-256, name.agsenc) with the job's password (<see cref="CopyJob.Encryption"/>),
+    /// by the copy engine. Names are not encrypted.
+    /// </summary>
+    public bool Encrypt { get; set; }
+
+    /// <summary>
     /// Mirror without versions: the extras are deleted before the copy instead of after it, so a full
     /// destination has room for the new files.
     /// </summary>
@@ -396,4 +411,57 @@ public sealed class CopyOptions
 
     /// <summary>Advanced: extra robocopy switches appended as typed.</summary>
     public string? ExtraArguments { get; set; }
+}
+
+/// <summary>Commands run by the service (as SYSTEM) around a run, through cmd.exe.</summary>
+public sealed class JobScripts
+{
+    public const int MaxTimeoutMinutes = 24 * 60;
+
+    /// <summary>Run before the copy (after the folders are connected). A non-zero exit code is a failure.</summary>
+    public string? Before { get; set; }
+
+    /// <summary>Run after the copy, whatever its outcome (which it gets in AGSCOPY_OUTCOME).</summary>
+    public string? After { get; set; }
+
+    /// <summary>A script still running after this long is stopped, with the processes it started.</summary>
+    public int TimeoutMinutes { get; set; } = 30;
+
+    /// <summary>When the script before fails, the run fails without copying (otherwise it copies all the same, with a warning).</summary>
+    public bool StopIfBeforeFails { get; set; } = true;
+
+    [JsonIgnore]
+    public bool Any => !string.IsNullOrWhiteSpace(Before) || !string.IsNullOrWhiteSpace(After);
+}
+
+/// <summary>The encryption password of a job; like <see cref="StoredCredential"/>, it never leaves the service.</summary>
+public sealed class JobEncryption
+{
+    /// <summary>Plain password, only while travelling from the GUI to the service.</summary>
+    public string? Password { get; set; }
+
+    /// <summary>DPAPI blob bound to the service account.</summary>
+    public string? ProtectedPassword { get; set; }
+
+    /// <summary>Set by the service on jobs it sends to clients: a password is stored.</summary>
+    public bool HasPassword { get; set; }
+
+    /// <summary>Salt of the key (base64), new with every password.</summary>
+    public string? Salt { get; set; }
+
+    public int Rounds { get; set; }
+
+    /// <summary>Passwords used before, for the files they encrypted.</summary>
+    public List<EncryptionKeyRecord> Previous { get; set; } = [];
+
+    /// <summary>When the password was set.</summary>
+    public DateTime? ChangedUtc { get; set; }
+}
+
+public sealed class EncryptionKeyRecord
+{
+    public string Salt { get; set; } = "";
+    public int Rounds { get; set; }
+    public string ProtectedPassword { get; set; } = "";
+    public DateTime RetiredUtc { get; set; }
 }

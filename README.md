@@ -214,6 +214,68 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
     they take there; the other runs take them from the destination index (the last full check and
     what was copied or deleted since), and the report says so with the date of that check. Source
     files missing from the destination make the run a warning and are named in the report.
+- **Encryption** (option, per job): every file is written encrypted with a password chosen for the
+  job, as `name.agsenc` (`name.gz.agsenc` when it is also compressed, which comes first). Whoever
+  reaches the destination (a NAS, a USB disk, an SFTP server, OneDrive) reads nothing; file and
+  folder names stay visible. AES-256-GCM in 64 KiB parts, each authenticated with its number and
+  a last-part mark, so a part changed, swapped, dropped or cut off is found; the file's own key is
+  derived (HKDF-SHA256) from the job's key, itself PBKDF2-SHA256 (600,000 rounds) of the password
+  with a salt written in every file, next to a check of the key that tells the right password
+  from a wrong one. The password is kept DPAPI-encrypted for the service and never comes back to
+  the GUI. A new password serves the files written from then on; the old ones stay readable, as
+  the service keeps the passwords used before and tries each on a file (its key check says which
+  wrote it). The same password typed on another computer opens the old files: the salt travels
+  with them. Restores decrypt, and *Check archive* authenticates every encrypted file (and the
+  gzip inside). Encryption goes through the AGS-Copy engine, like compression to a NAS. Turned on
+  for an existing backup, the files are written again encrypted, and a mirror removes the plain
+  copies. **Without the password the backup cannot be restored:** the window says so and asks
+  before it saves a new one.
+- **Scripts before and after** each run (per job, *Mode and options*): commands run by the service
+  as SYSTEM through `cmd.exe`, to stop a database, wake a NAS, mount or eject a disk, shut the PC
+  down. The one before runs before the network folders are connected; when it fails (exit code
+  other than 0, or too long) the run fails without copying, or with the option off copies all the
+  same with a warning. The one after runs whatever the outcome, once the folders are let go. They
+  get `AGSCOPY_JOB_NAME`, `AGSCOPY_JOB_ID`, `AGSCOPY_RUN_ID`, `AGSCOPY_PHASE`, `AGSCOPY_TRIGGER`,
+  `AGSCOPY_MODE`, `AGSCOPY_SOURCES`, `AGSCOPY_DESTINATIONS` (`|`-separated), and after the copy
+  `AGSCOPY_OUTCOME` (Success, Warning, Failed, Cancelled), `AGSCOPY_FILES_COPIED`,
+  `AGSCOPY_BYTES_COPIED`, `AGSCOPY_ERRORS`, `AGSCOPY_MESSAGE`. Their output (the last 64 KB) goes
+  to the run's log, a failure to the report; a script still running after its time (30 minutes by
+  default) is stopped with every process it started; one that asks for input gets none. Archive
+  checks run no scripts.
+- **Export and import** (*Export…* and *Import…* in the main window): the jobs chosen go to an
+  `.agscopy` file (JSON), with the names and users of the network accounts they use. Passwords
+  (network folders, network accounts, SFTP passwords and keys, encryption passwords with those used
+  before) are left out, or included sealed with a password chosen for the file (PBKDF2-SHA256,
+  AES-256-GCM). The import shows what the file holds first, the scripts in evidence (they would
+  run as SYSTEM); the jobs come in as new ones, switched off, since the same backup run from two
+  computers would fight over the destination. Network accounts already there (same id, or same
+  name and user) are reused, the others made, without password when the file has none. What is
+  left to do on each job is listed: passwords to type, Microsoft 365 accounts to choose on this
+  computer (their sign-in does not travel), checks that fail here.
+- **API for other programs** (*API…* in the main window, off by default): a backup or monitoring
+  console's agent, or a script, on the same computer reads the jobs and their runs and may start
+  or stop them, at `http://127.0.0.1:47800/api/v1/` (port configurable). Only programs on this
+  computer are served: the address of each caller is checked, not only the name it asks for.
+  Every request carries a key (`Authorization: Bearer agsc_…`), made in the window and shown
+  once; the service keeps only its SHA-256. A *read only* key reads; a *run* key also starts,
+  stops and checks jobs. Each key has a name and its last use; deleting it shuts its program out.
+
+  | Request | Answer |
+  |---|---|
+  | `GET status` | the service (version, computer, scheduler paused) and every job |
+  | `GET jobs` | every job: enabled, running and progress, next run, last run |
+  | `GET jobs/{id}` | one job: its state and settings, without passwords |
+  | `GET jobs/{id}/runs?limit=N` | its runs, newest first (50 by default, up to 200) |
+  | `GET jobs/{id}/runs/{run}` | one run: outcome, times, counts, sizes, message |
+  | `GET jobs/{id}/runs/{run}/report` | its HTML report |
+  | `GET jobs/{id}/runs/{run}/log` | its log, as text |
+  | `GET jobs/{id}/activity` | what a running job is doing right now |
+  | `GET runs?since=ISO-8601&limit=N` | the runs of every job since then (a day by default) |
+  | `POST jobs/{id}/run[?fullCheck=true]` | starts it (202, or 409 when running); *run* keys |
+  | `POST jobs/{id}/stop` | stops it; *run* keys |
+  | `POST jobs/{id}/verify` | checks its archive; *run* keys |
+
+  Runs started this way show *API* as their trigger. The portable version has no API.
 - **Progress bar** in the job list while a job runs: percentage, bytes and files done out of the
   total, and an estimate of the time left. Robocopy jobs start copying at once, without listing the
   whole tree first: the bar shows the bytes and files copied so far, and a percentage only when
@@ -498,7 +560,6 @@ Planned next:
 
 - an email report after each run;
 - dated backup sets with retention;
-- scripts before and after a job;
 - code signing of the MSI.
 
 ## License

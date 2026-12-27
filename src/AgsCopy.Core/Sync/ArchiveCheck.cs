@@ -30,8 +30,10 @@ public static class ArchiveCheck
     /// <param name="open">A connection to the destination; one per thread.</param>
     /// <param name="damage">The message of a damage, for the report.</param>
     /// <param name="onFile">Each file checked, with its size, for the progress.</param>
+    /// <param name="keys">The job's encryption keys by salt and rounds: .agsenc files are authenticated part by part
+    /// (and their gzip checked inside). Null: encrypted files are left out.</param>
     public static ArchiveCheckResult Run(Func<ITargetStore> open, int threads, Func<GzipDamage, string> damage, Action<string, long> onFile,
-        Action<string> log, CancellationToken ct)
+        Action<string> log, CancellationToken ct, Func<byte[], int, IEnumerable<CryptKey>>? keys = null, Func<CryptDamage, string>? cryptDamage = null)
     {
         var result = new ArchiveCheckResult();
         long checkedFiles = 0, bytes = 0, notOurs = 0, damaged = 0;
@@ -58,6 +60,42 @@ public static class ArchiveCheck
                 {
                     // The kept versions are older copies of the same files: not part of the backup itself.
                     if (!e.Link && !(dir.Length == 0 && e.Name.Equals(Versions.FolderName, StringComparison.OrdinalIgnoreCase))) add(e.Relative);
+                    continue;
+                }
+                if (e.Name.EndsWith(AgsCrypt.Suffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (keys == null) continue;
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var gz = e.Name[..^AgsCrypt.Suffix.Length].EndsWith(Compression.Suffix, StringComparison.OrdinalIgnoreCase);
+                        CryptDamage found;
+                        using (var s = target.OpenRead(e.Relative))
+                            found = AgsCrypt.Check(s, keys, gz ? plain => AgsGzip.Check(plain) == GzipDamage.None : null);
+                        if (found == CryptDamage.NotEncrypted)
+                        {
+                            Interlocked.Increment(ref notOurs);
+                            continue;
+                        }
+                        Interlocked.Increment(ref checkedFiles);
+                        Interlocked.Add(ref bytes, e.Size);
+                        onFile(target.Display(e.Relative), e.Size);
+                        if (found == CryptDamage.None) continue;
+                        var why = cryptDamage?.Invoke(found) ?? found.ToString();
+                        errors.Enqueue(new CopyError(target.Display(e.Relative), 0, "Checking", why));
+                        // Another password is no damage: the file is kept as it is.
+                        if (found == CryptDamage.OtherKey) continue;
+                        Interlocked.Increment(ref damaged);
+                        log($"*DAMAGED\t{e.Size}\t{target.Display(e.Relative)}\t{why}");
+                        var to = e.Relative + DamagedSuffix;
+                        if (target.FileExists(to)) target.Delete(to, false);
+                        target.Move(e.Relative, to);
+                        renamed.Enqueue(e.Relative);
+                    }
+                    catch (Exception x) when (SyncEngine.IsIo(x))
+                    {
+                        errors.Enqueue(new CopyError(target.Display(e.Relative), x.HResult & 0xFFFF, "Checking", x.Message));
+                    }
                     continue;
                 }
                 if (!e.Name.EndsWith(Compression.Suffix, StringComparison.OrdinalIgnoreCase)) continue;

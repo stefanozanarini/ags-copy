@@ -67,14 +67,16 @@ public sealed class RestoreManager(JobStore store, M365Accounts m365, NetworkAcc
 
     public List<RestorePoint> Points(RestorePointsRequest req, string? lang)
     {
-        using var backup = Open(Job(req.Id, lang), req.Destination, lang);
-        return new RestoreBrowser(backup.Store).Points();
+        var job = Job(req.Id, lang);
+        using var backup = Open(job, req.Destination, lang);
+        return new RestoreBrowser(backup.Store, EncryptionKeys.Lookup(job)).Points();
     }
 
     public List<RestoreItem> List(RestoreListRequest req, string? lang)
     {
-        using var backup = Open(Job(req.JobId, lang), req.Destination, lang);
-        return new RestoreBrowser(backup.Store).List(Point(req.Stamp), req.Relative.Replace('\\', '/').Trim('/'));
+        var job = Job(req.JobId, lang);
+        using var backup = Open(job, req.Destination, lang);
+        return new RestoreBrowser(backup.Store, EncryptionKeys.Lookup(job)).List(Point(req.Stamp), req.Relative.Replace('\\', '/').Trim('/'));
     }
 
     public Guid Start(RestoreStartRequest req, string? lang)
@@ -100,7 +102,7 @@ public sealed class RestoreManager(JobStore store, M365Accounts m365, NetworkAcc
             using var writer = new StreamWriter(logFile, false, new UTF8Encoding(true));
             writer.WriteLine($"AGS-Copy restore — {job.Name} — {(req.Stamp ?? "current")} → {op.Target}");
             using var backup = Open(job, req.Destination, lang);
-            var browser = new RestoreBrowser(backup.Store);
+            var browser = new RestoreBrowser(backup.Store, EncryptionKeys.Lookup(job));
             var items = browser.Expand(Point(req.Stamp), req.Items, ct).ToList();
             op.TotalFiles = items.Count(i => !i.IsDirectory);
             op.TotalBytes = items.Where(i => !i.IsDirectory).Sum(i => i.Size);

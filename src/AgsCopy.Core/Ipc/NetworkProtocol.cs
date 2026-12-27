@@ -26,6 +26,9 @@ public sealed class NetworkAccount
     public List<string> Jobs { get; set; } = [];
     public int Folders { get; set; }
 
+    /// <summary>Set by the service: a password is stored (an account imported without one has none yet).</summary>
+    public bool HasPassword { get; set; }
+
     [JsonIgnore]
     public string Label => Name.Length == 0 || Name.Equals(UserName, StringComparison.OrdinalIgnoreCase) ? UserName : $"{Name} ({UserName})";
 }

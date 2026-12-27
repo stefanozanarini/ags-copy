@@ -32,6 +32,7 @@ public static class AppPaths
     public static string M365AccountsFile => Path.Combine(DataDir, "m365-accounts.json");
     /// <summary>Accounts for Windows shares, their passwords DPAPI-encrypted.</summary>
     public static string NetworkAccountsFile => Path.Combine(DataDir, "network-accounts.json");
+    public static string ApiKeysFile => Path.Combine(DataDir, "api-keys.json");
     public static string HistoryDir => Path.Combine(DataDir, "history");
     public static string LogsDir => Path.Combine(DataDir, "logs");
     public static string TempDir => Path.Combine(DataDir, "temp");

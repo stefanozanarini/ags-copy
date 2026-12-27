@@ -32,6 +32,7 @@ public sealed class NetworkAccounts
             return _accounts.Select(a =>
             {
                 var copy = Json.Clone(a);
+                copy.HasPassword = a.ProtectedPassword != null;
                 copy.ProtectedPassword = null;
                 var users = all.Where(j => Folders(j, a.Id).Any()).ToList();
                 copy.Jobs = users.Select(j => j.Name).ToList();
@@ -78,6 +79,58 @@ public sealed class NetworkAccounts
             _log.LogInformation("Network account {Label} saved{Password}", account.Label, string.IsNullOrEmpty(req.Password) ? "" : " with a new password");
         }
         return List(jobs).First(x => x.Id == id);
+    }
+
+    /// <summary>The accounts as they are (passwords encrypted), for an export.</summary>
+    public List<NetworkAccount> Stored()
+    {
+        lock (_lock) return _accounts.Select(Json.Clone).ToList();
+    }
+
+    /// <summary>The plain password of an account, for an export that includes passwords.</summary>
+    public string? Password(string id)
+    {
+        lock (_lock)
+            return _accounts.FirstOrDefault(a => a.Id == id)?.ProtectedPassword is { } p ? CredentialProtector.Unprotect(p) : null;
+    }
+
+    /// <summary>
+    /// An account of an imported job: the same one when it is already here (same id, or same name and user), given
+    /// the imported password if it had none; otherwise a new one, without password when none came with the file.
+    /// </summary>
+    public string Adopt(NetworkAccount imported, string? password)
+    {
+        lock (_lock)
+        {
+            var same = _accounts.FirstOrDefault(a => a.Id == imported.Id)
+                ?? _accounts.FirstOrDefault(a => a.UserName.Equals(imported.UserName, StringComparison.OrdinalIgnoreCase)
+                    && a.Name.Equals(imported.Name, StringComparison.CurrentCultureIgnoreCase));
+            if (same != null)
+            {
+                if (same.ProtectedPassword == null && !string.IsNullOrEmpty(password))
+                {
+                    same.ProtectedPassword = CredentialProtector.Protect(password);
+                    same.ChangedUtc = DateTime.UtcNow;
+                    Persist();
+                }
+                return same.Id;
+            }
+            var name = imported.Name;
+            for (var n = 2; name.Length > 0 && _accounts.Any(a => a.Name.Equals(name, StringComparison.CurrentCultureIgnoreCase)); n++)
+                name = $"{imported.Name} ({n})";
+            var account = new NetworkAccount
+            {
+                Id = _accounts.Any(a => a.Id == imported.Id) || string.IsNullOrEmpty(imported.Id) ? Guid.NewGuid().ToString("N") : imported.Id,
+                Name = name,
+                UserName = imported.UserName,
+                ProtectedPassword = string.IsNullOrEmpty(password) ? null : CredentialProtector.Protect(password),
+                ChangedUtc = DateTime.UtcNow,
+            };
+            _accounts.Add(account);
+            Persist();
+            _log.LogInformation("Network account {Label} imported{Password}", account.Label, account.ProtectedPassword == null ? " without password" : "");
+            return account.Id;
+        }
     }
 
     public void Delete(string id, IEnumerable<CopyJob> jobs, string? lang)

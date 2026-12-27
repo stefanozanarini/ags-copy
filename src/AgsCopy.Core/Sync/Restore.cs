@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using AgsCopy.Core.Robocopy;
 
 namespace AgsCopy.Core.Sync;
@@ -28,9 +29,10 @@ public sealed class RestoreResult
 /// Rebuilds the backup as it was at a restore point. The versions folder of the run at stamp S holds
 /// what that run overwrote or deleted, i.e. the files as they were before S. So the state before S
 /// is, for each item, its copy in the earliest version folder from S on, otherwise the current copy.
-/// Only reads the backup; writes only into the restore folder.
+/// Only reads the backup; writes only into the restore folder. Encrypted files (.agsenc) are opened with
+/// <paramref name="keys"/>, the job's keys by salt and rounds.
 /// </summary>
-public sealed class RestoreBrowser(ISourceStore backup)
+public sealed class RestoreBrowser(ISourceStore backup, Func<byte[], int, IEnumerable<CryptKey>>? keys = null)
 {
     /// <summary>The current copy first, then the version folders, newest first.</summary>
     public List<RestorePoint> Points()
@@ -94,11 +96,32 @@ public sealed class RestoreBrowser(ISourceStore backup)
     /// a.txt.gz written by the engine shows (and comes back) as a.txt; a .gz that was already in the
     /// source keeps its name. Only the gzip header tells them apart, so it is read for .gz files.
     /// </summary>
+    /// a.txt.gz.agsenc and a.txt.agsenc, encrypted by the engine, show as a.txt.
     private string DisplayName(SyncEntry e, string stored)
     {
-        if (e.IsDirectory || !e.Name.EndsWith(Compression.Suffix, StringComparison.OrdinalIgnoreCase)) return e.Name;
-        var original = e.Name[..^Compression.Suffix.Length];
-        return Compression.IsCompressible(original) && IsMarked(stored) ? original : e.Name;
+        if (e.IsDirectory) return e.Name;
+        var name = Encrypted(e.Name) ? e.Name[..^AgsCrypt.Suffix.Length] : e.Name;
+        if (!name.EndsWith(Compression.Suffix, StringComparison.OrdinalIgnoreCase)) return name;
+        var original = name[..^Compression.Suffix.Length];
+        return Compression.IsCompressible(original) && IsMarked(stored) ? original : name;
+    }
+
+    private static bool Encrypted(string name) => name.EndsWith(AgsCrypt.Suffix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The stored file as it was written before encryption: decrypted when it is an .agsenc.</summary>
+    private Stream OpenPlain(string stored)
+    {
+        var input = backup.OpenRead(stored);
+        if (!Encrypted(stored)) return input;
+        try
+        {
+            return new OwningStream(AgsCrypt.Decrypt(input, keys ?? ((_, _) => [])), input);
+        }
+        catch
+        {
+            input.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Files of the selected items (folders expanded), as they were at the point.</summary>
@@ -161,8 +184,9 @@ public sealed class RestoreBrowser(ISourceStore backup)
                 }
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 var temp = target + SyncEngine.TempSuffix;
-                var unpack = item.Stored.EndsWith(Compression.Suffix, StringComparison.OrdinalIgnoreCase) && IsMarked(item.Stored);
-                using (var input = backup.OpenRead(item.Stored))
+                var inner = Encrypted(item.Stored) ? item.Stored[..^AgsCrypt.Suffix.Length] : item.Stored;
+                var unpack = inner.EndsWith(Compression.Suffix, StringComparison.OrdinalIgnoreCase) && IsMarked(item.Stored);
+                using (var input = OpenPlain(item.Stored))
                 using (var source = unpack ? new GZipStream(input, CompressionMode.Decompress) : input)
                 using (var output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
                 {
@@ -178,7 +202,7 @@ public sealed class RestoreBrowser(ISourceStore backup)
                 progress.AddFile(size);
                 log($"Restored\t{size}\t{backup.Display(item.Stored)}\t→ {target}");
             }
-            catch (Exception e) when (SyncEngine.IsIo(e) || e is InvalidDataException)
+            catch (Exception e) when (SyncEngine.IsIo(e) || e is InvalidDataException or CryptographicException)
             {
                 try { File.Delete(target + SyncEngine.TempSuffix); } catch (Exception d) when (SyncEngine.IsIo(d)) { }
                 if (result.Errors.Count < ErrorCollector.MaxErrors)
@@ -199,12 +223,13 @@ public sealed class RestoreBrowser(ISourceStore backup)
         bool marked;
         try
         {
-            using var s = backup.OpenRead(stored);
+            using var s = OpenPlain(stored);
             marked = AgsGzip.IsMarked(s);
         }
-        catch (Exception e) when (SyncEngine.IsIo(e))
+        catch (Exception e) when (SyncEngine.IsIo(e) || e is InvalidDataException or CryptographicException)
         {
-            marked = false;
+            // Without its password an encrypted .gz shows by the name it was written for; its restore fails then.
+            marked = e is CryptographicException && Encrypted(stored);
         }
         lock (_marked) _marked[stored] = marked;
         return marked;
@@ -283,4 +308,31 @@ public sealed class SourceFoldersBackup(ISourceStore backup, IReadOnlyList<strin
     }
 
     public void Dispose() => backup.Dispose();
+}
+
+/// <summary>A stream that also disposes the stream it reads through.</summary>
+internal sealed class OwningStream(Stream inner, IDisposable owned) : Stream
+{
+    public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+    public override int Read(Span<byte> buffer) => inner.Read(buffer);
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => inner.ReadAsync(buffer, ct);
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            inner.Dispose();
+            owned.Dispose();
+        }
+        base.Dispose(disposing);
+    }
 }

@@ -27,9 +27,14 @@ public static class ServiceHost
         builder.Services.AddSingleton<JobExecutor>();
         builder.Services.AddSingleton<Scheduler>();
         builder.Services.AddSingleton<RestoreManager>();
+        builder.Services.AddSingleton<JobTransfer>();
+        builder.Services.AddSingleton<ApiKeys>();
+        builder.Services.AddSingleton<ApiServer>();
+        ApiServer.Available = windowsService;
         builder.Services.AddHostedService(sp => sp.GetRequiredService<JobExecutor>());
         builder.Services.AddHostedService(sp => sp.GetRequiredService<Scheduler>());
         builder.Services.AddHostedService<PipeServer>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<ApiServer>());
         return builder.Build();
     }
 }

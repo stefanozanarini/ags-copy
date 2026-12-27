@@ -3,7 +3,7 @@ using AgsCopy.Core.Models;
 namespace AgsCopy.Core.Sync;
 
 /// <summary>A source file to write into the destination.</summary>
-public sealed record SyncCopy(SyncEntry Source, string Target, bool Compressed, bool Overwrite);
+public sealed record SyncCopy(SyncEntry Source, string Target, bool Compressed, bool Overwrite, bool Encrypted = false);
 
 /// <summary>A destination item the source does not have.</summary>
 public sealed record SyncExtra(SyncEntry Entry, long Files, long Bytes);
@@ -27,7 +27,9 @@ public sealed class SyncPlan
     /// copy of it already there and up to date is kept as it is.
     /// Plain files must also match in size. Extras inside an extra folder are counted on that folder.
     /// </summary>
-    public static SyncPlan Build(IReadOnlyList<SyncEntry> source, IReadOnlyList<SyncEntry>? destination, bool compress)
+    /// With <paramref name="encrypt"/> every file is expected as name.agsenc (name.gz.agsenc when compressed), and
+    /// no plain copy is kept: the point is that the destination holds nothing readable.
+    public static SyncPlan Build(IReadOnlyList<SyncEntry> source, IReadOnlyList<SyncEntry>? destination, bool compress, bool encrypt = false)
     {
         var plan = new SyncPlan { DestinationExists = destination != null };
         var dest = new Dictionary<string, SyncEntry>(StringComparer.OrdinalIgnoreCase);
@@ -48,8 +50,8 @@ public sealed class SyncPlan
                 if (!dest.TryGetValue(s.Relative, out var dd) || !dd.IsDirectory) plan.Directories.Add(s.Relative);
                 continue;
             }
-            var target = TargetOf(s, sourceNames, compress, out var gz);
-            if (KeptPlain(s, target, gz, dest) is not null)
+            var target = TargetOf(s, sourceNames, compress, encrypt, out var gz, out var enc);
+            if (!enc && KeptPlain(s, target, gz, dest) is not null)
             {
                 expected.Add(s.Relative);
                 plan.Unchanged++;
@@ -57,13 +59,13 @@ public sealed class SyncPlan
                 continue;
             }
             expected.Add(target);
-            if (dest.TryGetValue(target, out var d) && UpToDate(s, d, gz))
+            if (dest.TryGetValue(target, out var d) && UpToDate(s, d, gz || enc))
             {
                 plan.Unchanged++;
                 plan.UnchangedBytes += s.Size;
                 continue;
             }
-            plan.Copies.Add(new SyncCopy(s, target, gz, d != null));
+            plan.Copies.Add(new SyncCopy(s, target, gz, d != null, enc));
         }
 
         // Extras: the topmost destination items the source does not explain.
@@ -95,10 +97,14 @@ public sealed class SyncPlan
     /// Where a source file goes: a.txt is stored as a.txt.gz, unless the source also has an a.txt.gz
     /// or the name is too long to take the suffix.
     /// </summary>
-    private static string TargetOf(SyncEntry s, ISet<string> sourceNames, bool compress, out bool gz)
+    private static string TargetOf(SyncEntry s, ISet<string> sourceNames, bool compress, bool encrypt, out bool gz, out bool enc)
     {
-        gz = compress && Compression.IsCompressible(s.Name) && Compression.SuffixFits(s.Name) && !sourceNames.Contains(s.Relative + Compression.Suffix);
-        return gz ? s.Relative + Compression.Suffix : s.Relative;
+        gz = compress && Compression.IsCompressible(s.Name) && Compression.SuffixFits(s.Name + (encrypt ? AgsCrypt.Suffix : ""))
+            && !sourceNames.Contains(s.Relative + Compression.Suffix);
+        var name = gz ? s.Relative + Compression.Suffix : s.Relative;
+        // A name too long for the suffix is the only file written readable; the run warns about it.
+        enc = encrypt && AgsCrypt.SuffixFits(gz ? s.Name + Compression.Suffix : s.Name) && !sourceNames.Contains(name + AgsCrypt.Suffix);
+        return enc ? name + AgsCrypt.Suffix : name;
     }
 
     /// <summary>
@@ -127,7 +133,7 @@ public sealed class SyncPlan
     /// </summary>
     /// <param name="source">The items directly inside the folder in the source.</param>
     /// <param name="destination">The same folder in the destination (empty when it does not exist).</param>
-    public static FolderComparison Compare(IReadOnlyList<SyncEntry> source, IReadOnlyList<SyncEntry> destination, bool compress)
+    public static FolderComparison Compare(IReadOnlyList<SyncEntry> source, IReadOnlyList<SyncEntry> destination, bool compress, bool encrypt = false)
     {
         var c = new FolderComparison();
         var dest = new Dictionary<string, SyncEntry>(StringComparer.OrdinalIgnoreCase);
@@ -147,8 +153,8 @@ public sealed class SyncPlan
                 c.Folders.Add((s.Relative, dest.TryGetValue(s.Relative, out var dd) && dd.IsDirectory));
                 continue;
             }
-            var target = TargetOf(s, sourceNames, compress, out var gz);
-            if (KeptPlain(s, target, gz, dest) is { } plain)
+            var target = TargetOf(s, sourceNames, compress, encrypt, out var gz, out var enc);
+            if (!enc && KeptPlain(s, target, gz, dest) is { } plain)
             {
                 expected.Add(s.Relative);
                 c.Unchanged++;
@@ -157,7 +163,7 @@ public sealed class SyncPlan
                 continue;
             }
             expected.Add(target);
-            if (dest.TryGetValue(target, out var d) && UpToDate(s, d, gz))
+            if (dest.TryGetValue(target, out var d) && UpToDate(s, d, gz || enc))
             {
                 c.Unchanged++;
                 c.UnchangedBytes += s.Size;
@@ -170,7 +176,7 @@ public sealed class SyncPlan
                 }
                 continue;
             }
-            c.Copies.Add(new SyncCopy(s, target, gz, d != null));
+            c.Copies.Add(new SyncCopy(s, target, gz, d != null, enc));
         }
         c.Extras.AddRange(destination.Where(d => !expected.Contains(d.Relative)));
         return c;

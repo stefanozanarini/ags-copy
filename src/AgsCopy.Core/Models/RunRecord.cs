@@ -20,6 +20,8 @@ public enum RunTrigger
     Resumed,
     /// <summary>A check of the .gz files in the destination, nothing copied.</summary>
     Verify,
+    /// <summary>Started by another program through the API.</summary>
+    Api,
 }
 
 public sealed class RunRecord

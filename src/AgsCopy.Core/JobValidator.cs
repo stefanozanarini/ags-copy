@@ -65,6 +65,11 @@ public static class JobValidator
         if (RobocopyArgs.SourceWritingSwitches(o.ExtraArguments) is { Count: > 0 } forbidden)
             errors.Add(Loc.Fl(lang, "val.sourcewrite", string.Join(' ', forbidden)));
 
+        if (job.Scripts.TimeoutMinutes is < 1 or > JobScripts.MaxTimeoutMinutes && job.Scripts.Any)
+            errors.Add(Loc.Fl(lang, "val.script.timeout", JobScripts.MaxTimeoutMinutes));
+        if (o.Encrypt && !(job.Encryption is { } enc && (enc.HasPassword || !string.IsNullOrEmpty(enc.ProtectedPassword) || !string.IsNullOrEmpty(enc.Password))))
+            errors.Add(Loc.Fl(lang, "err.encrypt.password"));
+        if (o.Encrypt && !string.IsNullOrWhiteSpace(o.ExtraArguments)) errors.Add(T("val.encargs"));
         if (o.KeepVersions && o.VersionRetentionDays is < 0 or > Versions.MaxRetentionDays)
             errors.Add(Loc.Fl(lang, "val.retention", Versions.MaxRetentionDays));
 

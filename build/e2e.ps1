@@ -305,6 +305,86 @@ finally {
     Remove-LocalUser -Name 'agse2eacct' -ErrorAction SilentlyContinue
 }
 
+Step 'Scripts before and after, and an encrypted backup restored'
+$encDst = "$work\encrypted"
+$marks = "$work\marks"
+New-Item -ItemType Directory -Force $marks | Out-Null
+$ejob = Call 'jobs.save' @{
+    name = 'e2e-encrypted'
+    source = @{ path = $src }
+    destination = @{ path = $encDst }
+    mode = 'Mirror'
+    deletionConfirmed = $true
+    options = @{ compress = $true; encrypt = $true; useShadowCopy = $false; autoTune = $true }
+    encryption = @{ password = 'e2e encryption password' }
+    scripts = @{ before = "echo %AGSCOPY_JOB_NAME% %AGSCOPY_PHASE%> `"$marks\before.txt`""; after = "echo %AGSCOPY_OUTCOME% %AGSCOPY_FILES_COPIED%> `"$marks\after.txt`""; timeoutMinutes = 5 }
+}
+$saved = Call 'jobs.get' @{ id = $ejob.id }
+Check ($saved.encryption.hasPassword -and -not $saved.encryption.protectedPassword -and -not $saved.encryption.password) 'encryption password stored, never sent back'
+$run = RunJob $ejob.id
+Check ($run.outcome -eq 'Success') "encrypted run: $($run.outcome): $($run.message)"
+Check ((Text "$marks\before.txt").Trim() -eq 'e2e-encrypted before') "script before ran with the job's variables: $(Text "$marks\before.txt")"
+Check ((Text "$marks\after.txt").Trim() -like 'Success *') "script after got the outcome: $(Text "$marks\after.txt")"
+$plain = @(Get-ChildItem -Recurse -File $encDst | Where-Object { $_.Name -notlike '*.agsenc' })
+Check ($plain.Count -eq 0) "nothing readable in the encrypted destination ($($plain.Name -join ', '))"
+Check (Test-Path "$encDst\a.txt.gz.agsenc") 'a.txt stored compressed and encrypted'
+Check (-not ([System.IO.File]::ReadAllText("$encDst\a.txt.gz.agsenc") -like '*end-to-end*')) 'its content unreadable'
+$op = Call 'restore.start' @{ jobId = $ejob.id; items = @('a.txt', 'photo.jpg'); target = "$work\encrestore"; overwrite = $false }
+WaitFor { -not (Call 'restore.status' @{ id = $op.id }).running } 300 'the restore' | Out-Null
+$r = Call 'restore.status' @{ id = $op.id }
+Check ($r.errorCount -eq 0 -and -not $r.error) "encrypted restore: $($r.files) files, $($r.errorCount) errors $($r.error)"
+Check ((Text "$work\encrestore\a.txt") -eq (Text "$src\a.txt")) 'a.txt restored decrypted'
+Check (([System.IO.File]::ReadAllBytes("$work\encrestore\photo.jpg")).Length -eq 200000) 'photo.jpg restored decrypted'
+$failing = $saved | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
+$failing.scripts = @{ before = 'exit /b 7'; stopIfBeforeFails = $true; timeoutMinutes = 5 }
+Call 'jobs.save' $failing | Out-Null
+$run = RunJob $ejob.id
+Check ($run.outcome -eq 'Failed' -and $run.message -like '*7*') "a failing script before stops the run: $($run.outcome): $($run.message)"
+
+Step 'Export and import the jobs'
+$export = Call 'jobs.export' @{ ids = @($ejob.id); includePasswords = $true; filePassword = 'file password 123' }
+Check ($export.jobs -eq 1 -and $export.content -notlike '*e2e encryption password*') 'export holds the job, its password sealed'
+$preview = Call 'jobs.import' @{ content = $export.content; preview = $true }
+Check ($preview.hasPasswords -and @($preview.jobs).Count -eq 1 -and $preview.jobs[0].scriptBefore -eq 'exit /b 7') 'preview lists the job and its script'
+Check (-not (Call 'jobs.import' @{ content = $export.content; filePassword = 'wrong password' } -AllowError).ok) 'a wrong file password is refused'
+$imported = Call 'jobs.import' @{ content = $export.content; filePassword = 'file password 123' }
+$copy = Call 'jobs.get' @{ id = $imported.jobs[0].id }
+Check ($copy.name -eq 'e2e-encrypted (2)' -and -not $copy.enabled -and $copy.encryption.hasPassword) "imported as a new job, off, with its password ($($copy.name))"
+$op = Call 'restore.start' @{ jobId = $copy.id; items = @('sub'); target = "$work\imprestore"; overwrite = $false }
+WaitFor { -not (Call 'restore.status' @{ id = $op.id }).running } 300 'the restore' | Out-Null
+Check ((Call 'restore.status' @{ id = $op.id }).errorCount -eq 0 -and (Test-Path "$work\imprestore\sub")) 'the imported job restores the encrypted backup'
+
+Step 'The API for other programs'
+$apiState = Call 'api.save' @{ enabled = $true; port = 47800 }
+Check ($apiState.enabled -and -not $apiState.error) "API on at $($apiState.url) $($apiState.error)"
+$readKey = (Call 'api.key.create' @{ name = 'e2e read'; scope = 'Read' }).secret
+$runKey = (Call 'api.key.create' @{ name = 'e2e run'; scope = 'Run' }).secret
+$base = $apiState.url
+function Api($method, $path, $key) {
+    try { Invoke-RestMethod -Method $method -Uri ($base + $path) -Headers @{ Authorization = "Bearer $key" } -TimeoutSec 30 }
+    catch { [int]$_.Exception.Response.StatusCode }
+}
+Check ((Api GET 'jobs' 'agsc_wrong') -eq 401) 'a wrong key is refused'
+$jobs = Api GET 'jobs' $readKey
+Check (@($jobs | Where-Object { $_.id -eq $job.id }).Count -eq 1) 'jobs listed'
+$runs = Api GET "jobs/$($job.id)/runs?limit=5" $readKey
+Check (@($runs).Count -ge 2 -and $runs[0].outcome) "runs of a job: $(@($runs).Count)"
+Check ((Api GET "jobs/$($job.id)/runs/$($runs[0].id)/report" $readKey) -like '*<html*') 'a run report as HTML'
+Check (@(Api GET "runs?since=$([Uri]::EscapeDataString((Get-Date).AddHours(-3).ToUniversalTime().ToString('o')))" $readKey).Count -ge 3) 'runs of every job since a time'
+Check ((Api POST "jobs/$($job.id)/run" $readKey) -eq 403) 'a read key cannot start a job'
+$started = Api POST "jobs/$($job.id)/run" $runKey
+Check ($started.started) 'a run key starts a job'
+WaitFor { -not (JobStatus $job.id).running } 600 'the job started through the API' | Out-Null
+Check ((JobStatus $job.id).lastRun.trigger -eq 'Api') 'the run is marked as started through the API'
+# From an address of the network card, naming 127.0.0.1: refused all the same.
+$lan = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -ne '127.0.0.1' -and $_.PrefixOrigin -ne 'WellKnown' } | Select-Object -First 1).IPAddress
+if ($lan) {
+    $code = try { (Invoke-WebRequest -Uri "http://$($lan):47800/api/v1/jobs" -Headers @{ Host = '127.0.0.1:47800'; Authorization = "Bearer $readKey" } -TimeoutSec 15 -UseBasicParsing).StatusCode }
+            catch { if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 } }
+    Check ($code -ne 200) "a request through $lan is not served ($code)"
+}
+Call 'api.save' @{ enabled = $false; port = 47800 } | Out-Null
+
 Step 'The configuration window shows every page and window'
 $selftestLog = "$work\selftest.log"
 $gui = Start-Process "$env:ProgramFiles\AGS-Copy\AGS-Copy.exe" -ArgumentList "--selftest `"$selftestLog`"" -PassThru
