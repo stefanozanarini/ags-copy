@@ -317,7 +317,7 @@ $ejob = Call 'jobs.save' @{
     deletionConfirmed = $true
     options = @{ compress = $true; encrypt = $true; useShadowCopy = $false; autoTune = $true }
     encryption = @{ password = 'e2e encryption password' }
-    scripts = @{ before = "echo %AGSCOPY_JOB_NAME% %AGSCOPY_PHASE%> `"$marks\before.txt`""; after = "echo %AGSCOPY_OUTCOME% %AGSCOPY_FILES_COPIED%> `"$marks\after.txt`""; timeoutMinutes = 5 }
+    scripts = @{ before = ">`"$marks\before.txt`" echo %AGSCOPY_JOB_NAME% %AGSCOPY_PHASE%"; after = ">`"$marks\after.txt`" echo %AGSCOPY_OUTCOME% %AGSCOPY_FILES_COPIED%"; timeoutMinutes = 5 }
 }
 $saved = Call 'jobs.get' @{ id = $ejob.id }
 Check ($saved.encryption.hasPassword -and -not $saved.encryption.protectedPassword -and -not $saved.encryption.password) 'encryption password stored, never sent back'
@@ -370,7 +370,8 @@ Check (@($jobs | Where-Object { $_.id -eq $job.id }).Count -eq 1) 'jobs listed'
 $runs = Api GET "jobs/$($job.id)/runs?limit=5" $readKey
 Check (@($runs).Count -ge 2 -and $runs[0].outcome) "runs of a job: $(@($runs).Count)"
 Check ((Api GET "jobs/$($job.id)/runs/$($runs[0].id)/report" $readKey) -like '*<html*') 'a run report as HTML'
-Check (@(Api GET "runs?since=$([Uri]::EscapeDataString((Get-Date).AddHours(-3).ToUniversalTime().ToString('o')))" $readKey).Count -ge 3) 'runs of every job since a time'
+$since = Api GET "runs?since=$([Uri]::EscapeDataString((Get-Date).AddHours(-3).ToUniversalTime().ToString('o')))" $readKey
+Check (@($since).Count -ge 3 -and $since[0].outcome) "runs of every job since a time: $(@($since).Count)"
 Check ((Api POST "jobs/$($job.id)/run" $readKey) -eq 403) 'a read key cannot start a job'
 $started = Api POST "jobs/$($job.id)/run" $runKey
 Check ($started.started) 'a run key starts a job'
