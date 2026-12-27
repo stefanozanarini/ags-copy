@@ -13,6 +13,9 @@ public sealed class ServiceSettings
     /// <summary>The HTTP API for other programs, on 127.0.0.1 only (<see cref="ApiServer"/>). Off until switched on.</summary>
     public bool ApiEnabled { get; set; }
 
+    /// <summary>Switched off by hand in the API window: a console's agent asking for the API no longer switches it on.</summary>
+    public bool ApiOffByUser { get; set; }
+
     public int ApiPort { get; set; } = DefaultApiPort;
 
     public const int DefaultApiPort = 47800;

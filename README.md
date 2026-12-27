@@ -276,6 +276,22 @@ libraries work too, as source or destination, through AGS-Copy's own copy engine
   | `POST jobs/{id}/verify` | checks its archive; *run* keys |
 
   Runs started this way show *API* as their trigger. The portable version has no API.
+
+  **backup-console** needs no setup: its agent, running as SYSTEM, asks the service over its pipe
+  (`\\.\pipe\AgsCopy.Service.v1`, administrators and SYSTEM only) for `api.provision`. The service
+  switches the API on and answers with the URL and a new read-only key named `backup-console`,
+  replacing the one made before (asking again, say after the agent lost its key, shuts the old one
+  out). An administrator who switches the API off in the window keeps it off: `api.provision` is then
+  refused until it is switched on there again.
+
+  ```powershell
+  $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', 'AgsCopy.Service.v1', [IO.Pipes.PipeDirection]::InOut)
+  $pipe.Connect(5000)
+  $w = [IO.StreamWriter]::new($pipe, [Text.UTF8Encoding]::new($false)); $r = [IO.StreamReader]::new($pipe)
+  $w.WriteLine('{"command":"api.provision","lang":"en","payload":{"name":"backup-console","scope":"Read"}}'); $w.Flush()
+  $answer = $r.ReadLine() | ConvertFrom-Json   # {ok, error, payload:{url, port, secret, error}}
+  $pipe.Dispose()
+  ```
 - **Progress bar** in the job list while a job runs: percentage, bytes and files done out of the
   total, and an estimate of the time left. Robocopy jobs start copying at once, without listing the
   whole tree first: the bar shows the bytes and files copied so far, and a percentage only when

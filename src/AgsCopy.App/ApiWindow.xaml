@@ -25,6 +25,7 @@
                             <TextBox x:Name="PortBox" Width="80" Margin="8,0,8,0" />
                             <Button Content="{l:T api.apply}" Click="Apply_Click" />
                         </StackPanel>
+                        <TextBlock Text="{l:T api.provision.hint}" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="20,6,0,0" />
                         <TextBlock x:Name="StateText" TextWrapping="Wrap" Margin="20,8,0,0" />
                         <TextBox x:Name="UrlBox" IsReadOnly="True" FontFamily="Consolas" Margin="20,4,0,0" BorderThickness="0" Background="Transparent" />
                     </StackPanel>

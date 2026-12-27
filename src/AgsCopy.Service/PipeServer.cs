@@ -292,6 +292,7 @@ public sealed class PipeServer(
                 lock (settings)
                 {
                     settings.ApiEnabled = r.Enabled;
+                    settings.ApiOffByUser = !r.Enabled;
                     settings.ApiPort = r.Port;
                     settings.Save();
                 }
@@ -302,6 +303,33 @@ public sealed class PipeServer(
 
             case Commands.ApiKeyCreate:
                 return apiKeys.Create(P<ApiKeyCreateRequest>(), lang);
+
+            case Commands.ApiProvision:
+            {
+                var r = P<ApiProvisionRequest>();
+                if (!ApiServer.Available) throw new ServiceException(Loc.Tl(lang, "api.portable"));
+                bool start;
+                int port;
+                lock (settings)
+                {
+                    if (settings.ApiOffByUser) throw new ServiceException(Loc.Tl(lang, "err.api.offbyuser"));
+                    start = !settings.ApiEnabled;
+                    port = settings.ApiPort;
+                    if (start)
+                    {
+                        settings.ApiEnabled = true;
+                        settings.Save();
+                    }
+                }
+                var made = apiKeys.Replace(new ApiKeyCreateRequest { Name = r.Name, Scope = r.Scope }, lang);
+                if (start)
+                {
+                    api.Restart();
+                    await Task.Delay(500, ct);
+                }
+                log.LogInformation("API provisioned for {Name} ({Scope})", r.Name, r.Scope);
+                return new ApiProvisionResponse { Url = ApiServer.UrlFor(port), Port = port, Secret = made.Secret, Error = api.Error };
+            }
 
             case Commands.ApiKeyDelete:
                 apiKeys.Delete(P<ApiKeyRequest>().Id);

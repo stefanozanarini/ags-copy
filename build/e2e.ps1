@@ -355,6 +355,15 @@ WaitFor { -not (Call 'restore.status' @{ id = $op.id }).running } 300 'the resto
 Check ((Call 'restore.status' @{ id = $op.id }).errorCount -eq 0 -and (Test-Path "$work\imprestore\sub")) 'the imported job restores the encrypted backup'
 
 Step 'The API for other programs'
+# The backup-console agent (SYSTEM) switches the API on by itself and makes itself a key.
+$prov = Call 'api.provision' @{ name = 'backup-console' }
+Check ($prov.secret -like 'agsc_*' -and $prov.url -like 'http://127.0.0.1:47800/*' -and -not $prov.error) "provisioned for backup-console at $($prov.url) $($prov.error)"
+$st = try { Invoke-RestMethod -Uri ($prov.url + 'status') -Headers @{ Authorization = "Bearer $($prov.secret)" } -TimeoutSec 30 } catch { $null }
+Check ($st.version) 'the provisioned key reads the status'
+$prov2 = Call 'api.provision' @{ name = 'backup-console' }
+$old = try { (Invoke-WebRequest -Uri ($prov.url + 'status') -Headers @{ Authorization = "Bearer $($prov.secret)" } -TimeoutSec 30 -UseBasicParsing).StatusCode } catch { [int]$_.Exception.Response.StatusCode }
+Check ($old -eq 401 -and $prov2.secret -ne $prov.secret) "provisioning again replaces the key ($old)"
+Check (@((Call 'api.settings').keys | Where-Object { $_.name -eq 'backup-console' }).Count -eq 1) 'one backup-console key'
 $apiState = Call 'api.save' @{ enabled = $true; port = 47800 }
 Check ($apiState.enabled -and -not $apiState.error) "API on at $($apiState.url) $($apiState.error)"
 $readKey = (Call 'api.key.create' @{ name = 'e2e read'; scope = 'Read' }).secret
@@ -385,6 +394,7 @@ if ($lan) {
     Check ($code -ne 200) "a request through $lan is not served ($code)"
 }
 Call 'api.save' @{ enabled = $false; port = 47800 } | Out-Null
+Check (-not (Call 'api.provision' @{ name = 'backup-console' } -AllowError).ok -and -not (Call 'api.settings').enabled) 'switched off by hand, the API stays off for the console'
 
 Step 'The configuration window shows every page and window'
 $selftestLog = "$work\selftest.log"

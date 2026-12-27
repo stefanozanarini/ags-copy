@@ -58,3 +58,21 @@ public sealed class ApiKeyRequest
 {
     public string Id { get; set; } = "";
 }
+
+/// <summary>
+/// Asked by a console's agent on this computer (backup-console): the API is switched on, unless an administrator
+/// switched it off by hand, and a key of that name is made, replacing the one it had.
+/// </summary>
+public sealed class ApiProvisionRequest
+{
+    public string Name { get; set; } = "backup-console";
+    public ApiScope Scope { get; set; } = ApiScope.Read;
+}
+
+public sealed class ApiProvisionResponse
+{
+    public string Url { get; set; } = "";
+    public int Port { get; set; }
+    public string Secret { get; set; } = "";
+    public string? Error { get; set; }
+}

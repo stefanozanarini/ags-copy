@@ -60,6 +60,8 @@ public static class Commands
     public const string ApiSave = "api.save";
     public const string ApiKeyCreate = "api.key.create";
     public const string ApiKeyDelete = "api.key.delete";
+    /// <summary>For a console agent running as SYSTEM or administrator: switches the API on and makes it a key.</summary>
+    public const string ApiProvision = "api.provision";
 
     public static bool IsReadOnly(string command) => command is Status or ListJobs or History;
 }

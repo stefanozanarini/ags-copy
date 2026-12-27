@@ -56,6 +56,17 @@ public sealed class ApiKeys
         return new ApiKeyCreateResponse { Key = shown, Secret = secret };
     }
 
+    /// <summary>A new key with this name, the keys it had before deleted (they stop working).</summary>
+    public ApiKeyCreateResponse Replace(ApiKeyCreateRequest req, string? lang)
+    {
+        lock (_lock)
+        {
+            var name = req.Name.Trim();
+            if (_keys.RemoveAll(k => k.Name.Equals(name, StringComparison.CurrentCultureIgnoreCase)) > 0) Persist();
+            return Create(req, lang);
+        }
+    }
+
     public void Delete(string id)
     {
         lock (_lock)
