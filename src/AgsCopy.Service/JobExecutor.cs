@@ -642,6 +642,19 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         // Through DFS two different names can be the same folder: never copy a source into itself.
         if ((part.Source.IsNetwork || part.Destination.IsNetwork) && PathUtil.Overlaps(DfsClient.Resolve(src), DfsClient.Resolve(dst)))
             throw new ServiceException(Loc.Fl(lang, "err.overlap.dfs", src, dst));
+        // A junction a user made in place of the destination (or a folder above it) would have SYSTEM write and,
+        // for a mirror, delete wherever it points.
+        if (!part.Destination.IsUrl && LinkGuard.Applies(dst) && Directory.Exists(dst))
+        {
+            try
+            {
+                LinkGuard.CheckAll(dst);
+            }
+            catch (UntrustedLinkException e)
+            {
+                throw new ServiceException(Loc.Fl(lang, "err.dest.link", e.Path));
+            }
+        }
         // A destination already full would fail every file, each after its retries.
         if (!part.Destination.IsUrl && DiskSpace.Free(dst) is { } free && free < DiskSpace.FullBelow)
             throw new ServiceException(Loc.Fl(lang, "err.dest.full", dst, Fmt.Bytes(free, Loc.CultureOf(lang))));
@@ -1294,7 +1307,10 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             try
             {
                 if (m.IsDirectory ? !Directory.Exists(m.DestinationPath) : !File.Exists(m.DestinationPath)) continue; // a new file
+                // Neither what moves nor where it goes may be behind a junction a user made.
+                if (LinkGuard.Applies(s.Dst)) LinkGuard.CheckBelow(s.Dst, m.DestinationPath);
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                if (LinkGuard.Applies(versionsRoot)) LinkGuard.CheckBelow(Path.GetDirectoryName(versionsRoot)!, Path.GetDirectoryName(target)!);
                 if (m.IsDirectory) Directory.Move(m.DestinationPath, target);
                 else File.Move(m.DestinationPath, target);
                 result.Count++;
@@ -1320,7 +1336,13 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             ct.ThrowIfCancellationRequested();
             try
             {
-                if (m.IsDirectory)
+                if (LinkGuard.Applies(s.Dst)) LinkGuard.CheckBelow(s.Dst, Path.GetDirectoryName(m.DestinationPath)!);
+                if (m.IsDirectory && new DirectoryInfo(m.DestinationPath) is { Exists: true } d && d.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    Directory.Delete(m.DestinationPath); // the link only, never what it points to
+                    record.DirsExtra++;
+                }
+                else if (m.IsDirectory)
                 {
                     if (!Directory.Exists(m.DestinationPath)) continue;
                     // Copies keep the read-only attribute, which would stop the delete.
@@ -1356,6 +1378,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     {
         var root = new DirectoryInfo(Versions.Root(dst));
         if (!root.Exists || root.Attributes.HasFlag(FileAttributes.ReparsePoint)) return 0;
+        if (LinkGuard.Applies(dst) && LinkGuard.Untrusted(dst) != null) return 0;
         var removed = 0;
         var names = root.EnumerateDirectories().Where(d => !d.Attributes.HasFlag(FileAttributes.ReparsePoint)).Select(d => d.Name).ToList();
         foreach (var name in Versions.Expired(names, DateTime.Now, retentionDays))
@@ -1363,6 +1386,12 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             var dir = Path.Combine(root.FullName, name);
             try
             {
+                // Swapped for a link since it was listed: only the link goes.
+                if (File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint))
+                {
+                    Directory.Delete(dir);
+                    continue;
+                }
                 // Copies keep the read-only attribute, which would stop the delete.
                 foreach (var f in new DirectoryInfo(dir).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
                     if (f.IsReadOnly) f.IsReadOnly = false;
@@ -1548,7 +1577,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     /// <summary>One folder level of a source or destination, for the layout preview. Only reads.</summary>
     public PathListResult ListPath(PathListRequest req, CopyJob? stored, string? lang)
     {
-        req.Endpoint = network.Apply(req.Endpoint, lang);
+        req.Endpoint = network.Apply(FromClient(req.Endpoint), lang);
         stored = stored == null ? null : network.Apply(stored, lang);
         if (req.Endpoint.IsSftp) return ListSftp(req, stored, lang);
         if (req.Endpoint.IsM365) return m365.ListPath(req, MaxListed, lang);
@@ -1612,7 +1641,10 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         try
         {
             var storedEndpoint = req.IsDestination ? StoredDestination(stored, req.Endpoint, -1) : StoredSource(stored, req.Endpoint, -1);
-            var client = Sftp.Connect(req.Endpoint, storedEndpoint, NullIfEmpty(req.Endpoint.HostKey), lang, out var hostKey);
+            // The key recorded for this host, when the editor did not send it: a stored password is only ever sent
+            // to the host it was saved for, and that host only once it shows the same key.
+            var expected = NullIfEmpty(req.Endpoint.HostKey) ?? (storedEndpoint?.Credential != null ? NullIfEmpty(storedEndpoint.HostKey) : null);
+            var client = Sftp.Connect(req.Endpoint, storedEndpoint, expected, lang, out var hostKey);
             using var store = new SftpStore(client, SftpLocation.TryParse(req.Endpoint.Path)!);
             if (store.Exists())
             {
@@ -1668,7 +1700,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
 
     public PathTestResult TestPath(PathTestRequest req, CopyJob? stored, string? lang)
     {
-        req.Endpoint = network.Apply(req.Endpoint, lang);
+        req.Endpoint = network.Apply(FromClient(req.Endpoint), lang);
         stored = stored == null ? null : network.Apply(stored, lang);
         if (req.Endpoint.IsSftp) return TestSftp(req, stored, lang);
         if (req.Endpoint.IsM365) return m365.Test(req, lang);
@@ -1896,12 +1928,30 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     /// <summary>Likewise for a destination.</summary>
     internal static JobEndpoint? StoredDestination(CopyJob? stored, JobEndpoint e, int index) => Match(stored?.Destinations, e, index);
 
-    private static JobEndpoint? Match(IReadOnlyList<JobEndpoint>? saved, JobEndpoint e, int index)
+    /// <summary>
+    /// The saved endpoint whose stored password <paramref name="e"/> may use: only one on the same server (or SFTP
+    /// host and port). A password is never sent to a machine other than the one it was saved for: a changed
+    /// server needs it typed again.
+    /// </summary>
+    private static JobEndpoint? Match(IReadOnlyList<JobEndpoint>? all, JobEndpoint e, int index)
     {
-        if (saved == null) return null;
-        return saved.FirstOrDefault(s => string.Equals(PathUtil.NormalizeDir(s.Path), PathUtil.NormalizeDir(e.Path), StringComparison.OrdinalIgnoreCase))
+        if (all == null) return null;
+        var saved = all.Select(s => PathUtil.SameHost(s.Path, e.Path) ? s : null).ToList();
+        return saved.FirstOrDefault(s => s != null && string.Equals(PathUtil.NormalizeDir(s.Path), PathUtil.NormalizeDir(e.Path), StringComparison.OrdinalIgnoreCase))
             ?? (index >= 0 && index < saved.Count ? saved[index] : null)
-            ?? saved.FirstOrDefault(s => e.Credential != null && string.Equals(s.Credential?.UserName, e.Credential.UserName, StringComparison.OrdinalIgnoreCase));
+            ?? saved.FirstOrDefault(s => s != null && e.Credential != null && string.Equals(s.Credential?.UserName, e.Credential.UserName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// An endpoint as the GUI sent it, without encrypted secrets: those only ever come from what the service stored,
+    /// never from a client that could pass along a blob copied from another job.
+    /// </summary>
+    private static JobEndpoint FromClient(JobEndpoint e)
+    {
+        if (e.Credential is not { } c || (c.ProtectedPassword == null && c.ProtectedPrivateKey == null)) return e;
+        var copy = Json.Clone(e);
+        copy.Credential!.ProtectedPassword = copy.Credential.ProtectedPrivateKey = null;
+        return copy;
     }
 
     private static string PasswordFor(JobEndpoint e, JobEndpoint? stored, string? lang)

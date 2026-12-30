@@ -261,6 +261,10 @@ public class RobocopyArgsTests
     [InlineData("/MOV")]
     [InlineData("/move")]
     [InlineData("/XO /M")]
+    [InlineData("/JOB:C:\\x.rcj")]
+    [InlineData("/LOG+:C:\\Windows\\x.dll")]
+    [InlineData("/unilog:x")]
+    [InlineData("/SAVE:x")]
     public void Source_writing_extra_switches_are_refused(string extra)
     {
         var job = Job(CopyMode.Copy);
@@ -268,6 +272,15 @@ public class RobocopyArgsTests
         Assert.NotEmpty(RobocopyArgs.SourceWritingSwitches(extra));
         Assert.Throws<InvalidOperationException>(() => RobocopyArgs.Build(job, @"C:\a", @"D:\b", RobocopyPass.Full, false, null, false));
         Assert.Contains(JobValidator.Validate(job, "en"), e => e.Contains("source"));
+    }
+
+    [Fact]
+    public void Exclusions_that_robocopy_would_read_as_switches_are_refused()
+    {
+        var job = Job(CopyMode.Copy);
+        job.Options.ExcludeFiles = ["/MOV"];
+        Assert.Throws<InvalidOperationException>(() => RobocopyArgs.Build(job, @"C:\a", @"D:\b", RobocopyPass.Full, false, null, false));
+        Assert.Contains(JobValidator.Validate(job, "en"), e => e.Contains("Exclusions"));
     }
 
     [Fact]

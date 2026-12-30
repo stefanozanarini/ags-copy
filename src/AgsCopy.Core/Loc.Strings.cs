@@ -18,7 +18,8 @@ public static partial class Loc
         ["val.dayofmonth"] = "Il giorno del mese deve essere tra 1 e 31.",
         ["val.interval"] = "L'intervallo deve essere di almeno 1 minuto.",
         ["val.confirm"] = "Conferma di aver capito che questo job elimina dei file.",
-        ["val.sourcewrite"] = "Negli argomenti aggiuntivi non sono ammesse opzioni che modificano la sorgente: {0}. La sorgente viene sempre e solo letta.",
+        ["val.sourcewrite"] = "Negli argomenti aggiuntivi non sono ammesse opzioni che modificano la sorgente o scrivono file altrove: {0}. La sorgente viene sempre e solo letta.",
+        ["val.exclude.switch"] = "Le esclusioni non possono iniziare con '/': {0}. Robocopy le leggerebbe come opzioni.",
 
         // Job summary
         ["sum.what"] = "Copia il contenuto di {0} in {1}.",
@@ -441,6 +442,8 @@ public static partial class Loc
         ["sum.compress.gz"] = "I file comprimibili vengono salvati compressi come nome{0} (apribili con 7-Zip).",
         ["err.nosource"] = "La sorgente {0} non esiste o non è raggiungibile.",
         ["err.dest.full"] = "La destinazione {0} è piena ({1} liberi): la copia non è partita. Libera spazio e rilancia il job.",
+        ["err.pipe.server"] = "Sulla pipe di AGS-Copy risponde un programma che non è il servizio: richiesta non inviata. Riavvia il servizio AGS-Copy; se il problema resta, cerca il programma che ha creato la pipe.",
+        ["err.dest.link"] = "{0} è una junction o un collegamento creato da un utente che non è amministratore: la copia non è partita, perché il servizio scriverebbe dove punta. Elimina il collegamento o scegli un'altra destinazione.",
         ["err.nojob"] = "Job non trovato.",
         ["err.running"] = "Il job è già in esecuzione.",
         ["err.service"] = "Il servizio AGS-Copy non è in esecuzione. Avvialo da Servizi di Windows (services.msc) o reinstalla AGS-Copy.",
@@ -830,7 +833,8 @@ public static partial class Loc
         ["val.dayofmonth"] = "The day of the month must be between 1 and 31.",
         ["val.interval"] = "The interval must be at least 1 minute.",
         ["val.confirm"] = "Confirm that you understand this job deletes files.",
-        ["val.sourcewrite"] = "Extra arguments cannot include switches that modify the source: {0}. The source is only ever read.",
+        ["val.sourcewrite"] = "Extra arguments cannot include switches that modify the source or write files elsewhere: {0}. The source is only ever read.",
+        ["val.exclude.switch"] = "Exclusions cannot start with '/': {0}. Robocopy would read them as switches.",
 
         ["sum.what"] = "Copies the contents of {0} to {1}.",
         ["sum.mode.copy"] = "Copy mode: new and changed files are copied. No file is ever deleted, neither in the source nor in the destination.",
@@ -1249,6 +1253,8 @@ public static partial class Loc
         ["sum.compress.gz"] = "Compressible files are stored compressed as name{0} (opened by 7-Zip).",
         ["err.nosource"] = "The source {0} does not exist or cannot be reached.",
         ["err.dest.full"] = "The destination {0} is full ({1} free): the copy did not start. Free some space and run the job again.",
+        ["err.pipe.server"] = "A program that is not the service answers on the AGS-Copy pipe: the request was not sent. Restart the AGS-Copy service; if this persists, look for the program that created the pipe.",
+        ["err.dest.link"] = "{0} is a junction or link made by a user who is not an administrator: the copy did not start, as the service would write wherever it points. Remove the link or choose another destination.",
         ["err.nojob"] = "Job not found.",
         ["err.running"] = "The job is already running.",
         ["err.service"] = "The AGS-Copy service is not running. Start it from Windows Services (services.msc) or reinstall AGS-Copy.",

@@ -87,6 +87,14 @@ public static class ScriptRunner
     }
 
     /// <summary>The variables a script gets: the job, its run and, after the copy, how it went.</summary>
+    /// <summary>
+    /// The run's message holds names from the source (links, folders, error texts with paths), which a user who is
+    /// not an administrator may choose. cmd expands %AGSCOPY_MESSAGE% before it reads the line, so "a&amp;net user ..."
+    /// in a folder name would run as SYSTEM: the characters cmd treats specially become '_', line breaks spaces.
+    /// </summary>
+    public static string Plain(string? text) =>
+        string.Concat((text ?? "").Select(c => c is '&' or '|' or '<' or '>' or '^' or '%' or '!' or '"' ? '_' : c < ' ' ? ' ' : c));
+
     public static Dictionary<string, string> Variables(CopyJob job, RunRecord record, string phase, string? reportFile = null)
     {
         var env = new Dictionary<string, string>
@@ -107,7 +115,7 @@ public static class ScriptRunner
             env["AGSCOPY_FILES_COPIED"] = record.FilesCopied.ToString();
             env["AGSCOPY_BYTES_COPIED"] = record.BytesCopied.ToString();
             env["AGSCOPY_ERRORS"] = record.Errors.ToString();
-            env["AGSCOPY_MESSAGE"] = record.Message ?? "";
+            env["AGSCOPY_MESSAGE"] = Plain(record.Message);
         }
         if (reportFile != null) env["AGSCOPY_REPORT"] = reportFile;
         return env;

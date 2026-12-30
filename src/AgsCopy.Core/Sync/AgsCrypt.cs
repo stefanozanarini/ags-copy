@@ -31,9 +31,18 @@ public sealed class CryptKey
 
     private static readonly ConcurrentDictionary<string, CryptKey> Cache = new();
 
+    /// <summary>
+    /// Rounds a file header may ask for. The header is written by whoever can write to the destination: 0 would
+    /// stop a whole restore with an exception, int.MaxValue keep it busy for an hour per file.
+    /// </summary>
+    public const int MinRounds = 1000, MaxRounds = 2_000_000;
+
     /// <summary>The key of a password and salt; derived once per process (it takes a fraction of a second on purpose).</summary>
     public static CryptKey Derive(string password, byte[] salt, int rounds = Iterations)
     {
+        if (rounds is < MinRounds or > MaxRounds) throw new CryptographicException($"Key derivation with {rounds} rounds refused.");
+        // Each file a stranger plants brings its own salt: the cache does not grow with them.
+        if (Cache.Count > 256) Cache.Clear();
         var id = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(password))) + "|" + Convert.ToBase64String(salt) + "|" + rounds;
         return Cache.GetOrAdd(id, _ => new CryptKey(salt, rounds, Rfc2898DeriveBytes.Pbkdf2(password, salt, rounds, HashAlgorithmName.SHA256, 32)));
     }
@@ -47,7 +56,7 @@ public sealed class CryptKey
     public static Func<byte[], int, IEnumerable<CryptKey>> Candidates(IEnumerable<string> passwords)
     {
         var list = passwords.Distinct().ToList();
-        return (salt, rounds) => list.Select(p => Derive(p, salt, rounds));
+        return (salt, rounds) => rounds is < MinRounds or > MaxRounds ? [] : list.Select(p => Derive(p, salt, rounds));
     }
 }
 

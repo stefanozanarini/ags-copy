@@ -8,7 +8,7 @@ public static class ServiceHost
     /// <param name="windowsService">False for the portable build, which hosts the engine in the GUI process.</param>
     public static IHost Create(string[] args, bool windowsService)
     {
-        DataDirectory.Ensure();
+        var moved = DataDirectory.Ensure();
         // Copies block threads on disks and networks (shadow copies, share listings, robocopy output):
         // with only one thread per core to start from, the pipe would wait for the pool to grow and the
         // GUI would see a service that does not answer.
@@ -36,6 +36,11 @@ public static class ServiceHost
         builder.Services.AddHostedService<PipeServer>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<ApiServer>());
         if (windowsService) builder.Services.AddHostedService<ConfigImporter>();
-        return builder.Build();
+        var host = builder.Build();
+        if (moved != null)
+            host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("AgsCopy.Service.DataDirectory").LogWarning(
+                "{Dir} was not made by the service (its owner is a user who is not an administrator, or it was a link): moved to {Aside} and made again.",
+                AppPaths.DataDir, moved);
+        return host;
     }
 }

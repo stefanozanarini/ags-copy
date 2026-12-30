@@ -63,6 +63,9 @@ public static class RobocopyArgs
         if (o.FatFileTimes) a.Add("/FFT");
 
         var xf = o.FilesExcluded.Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
+        // Each name is its own argument: "/MOV" there would be read as the switch, and delete the source.
+        if (ExcludedSwitches(o) is { Count: > 0 } switches)
+            throw new InvalidOperationException("Exclusions cannot start with '/': " + string.Join(' ', switches));
         if (xf.Count > 0)
         {
             a.Add("/XF");
@@ -99,17 +102,31 @@ public static class RobocopyArgs
     }
 
     /// <summary>
-    /// Robocopy switches that write to the source: /MOV and /MOVE delete it after copying,
-    /// /M clears its archive attribute. AGS-Copy only ever reads the source.
+    /// Robocopy switches extra arguments may not hold. /MOV and /MOVE delete the source after copying, /M clears
+    /// its archive attribute: AGS-Copy only ever reads the source. /JOB loads switches from a file (/MOV among
+    /// them), /SD and /DD swap the folders, /SAVE and the /LOG switches write a file wherever they say, as SYSTEM.
     /// </summary>
-    private static readonly string[] SourceWriting = ["/MOV", "/MOVE", "/M"];
+    private static readonly string[] Forbidden =
+        ["/MOV", "/MOVE", "/M", "/JOB", "/SAVE", "/SD", "/DD", "/NOSD", "/NODD", "/QUIT", "/LOG", "/LOG+", "/UNILOG", "/UNILOG+"];
 
     public static List<string> SourceWritingSwitches(string? extraArguments) =>
         string.IsNullOrWhiteSpace(extraArguments)
             ? []
             : CommandLine.Split(extraArguments)
-                .Where(x => SourceWriting.Contains(x.Trim(), StringComparer.OrdinalIgnoreCase))
+                .Where(x => Forbidden.Contains(SwitchName(x), StringComparer.OrdinalIgnoreCase))
                 .ToList();
+
+    /// <summary>"/LOG:C:\x.txt" → "/LOG".</summary>
+    private static string SwitchName(string argument)
+    {
+        var a = argument.Trim();
+        var colon = a.IndexOf(':');
+        return colon > 0 ? a[..colon] : a;
+    }
+
+    /// <summary>Excluded file names that robocopy would read as switches (folders are passed with '\\', never '/').</summary>
+    public static List<string> ExcludedSwitches(CopyOptions o) =>
+        o.FilesExcluded.Select(s => s.Trim()).Where(s => s.StartsWith('/')).ToList();
 
     /// <summary>Approximate command line length once quoted.</summary>
     public static int Length(IEnumerable<string> args) =>

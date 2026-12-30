@@ -11,8 +11,10 @@ public static class DataDirectory
     /// encrypted credentials and the logs, which list every copied path. The portable data folder
     /// keeps the permissions of where it was put (a USB stick may not even have any).
     /// </summary>
-    public static void Ensure()
+    /// <returns>Where a folder found there and not made by the service was moved, or null.</returns>
+    public static string? Ensure()
     {
+        var moved = AppPaths.Portable ? null : Untrusted(AppPaths.DataDir);
         var dir = Directory.CreateDirectory(AppPaths.DataDir);
         if (!AppPaths.Portable) Protect(dir);
 
@@ -25,6 +27,29 @@ public static class DataDirectory
         {
             try { File.Delete(f); } catch (IOException) { }
         }
+        return moved;
+    }
+
+    /// <summary>
+    /// %ProgramData% lets every user create folders, which they then own. One made by a user before AGS-Copy was
+    /// installed (a junction, or a folder with a jobs.json or an import file that user may still change, scripts
+    /// in them running as SYSTEM) is never used: a link is removed (only the link), a folder moved aside.
+    /// </summary>
+    private static string? Untrusted(string path)
+    {
+        if (!Directory.Exists(path)) return null;
+        var info = new DirectoryInfo(path);
+        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            if (LinkGuard.Untrusted(path) == null) return null; // a link the administrators made: their choice
+            Directory.Delete(path);
+            return path + " (link removed)";
+        }
+        if (info.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner && LinkGuard.Trusted(owner))
+            return null;
+        var aside = $"{path}.untrusted-{DateTime.Now:yyyyMMdd-HHmmss}";
+        Directory.Move(path, aside);
+        return aside;
     }
 
     private static void Protect(DirectoryInfo dir)

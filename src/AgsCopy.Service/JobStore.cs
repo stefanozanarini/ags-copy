@@ -147,6 +147,21 @@ public sealed class JobStore
     }
 
     /// <summary>
+    /// The job for those who may only look (users who are not administrators, API keys): also without the text of
+    /// its scripts, where administrators sometimes put a password.
+    /// </summary>
+    public static CopyJob ForViewer(CopyJob job)
+    {
+        var copy = Sanitize(job);
+        copy.Scripts.Before = string.IsNullOrWhiteSpace(copy.Scripts.Before) ? null : HiddenScript;
+        copy.Scripts.After = string.IsNullOrWhiteSpace(copy.Scripts.After) ? null : HiddenScript;
+        return copy;
+    }
+
+    /// <summary>What <see cref="ForViewer"/> shows in place of a script; never saved (only administrators save).</summary>
+    public const string HiddenScript = "rem (hidden: only administrators see the scripts)";
+
+    /// <summary>
     /// Encrypts what was typed and keeps what was stored (same user, field left empty). A password is
     /// required, except with an SFTP private key, whose passphrase is optional.
     /// </summary>

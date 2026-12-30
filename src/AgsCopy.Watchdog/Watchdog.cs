@@ -93,14 +93,22 @@ public sealed class Watchdog(ILogger<Watchdog> log) : BackgroundService
         }
     }
 
+    /// <summary>Since when the setup mutex has been seen without a break.</summary>
+    private static DateTime? _setupSince;
+
+    /// <summary>No setup takes this long: any user may create the mutex, and would switch the watchdog off for good.</summary>
+    private static readonly TimeSpan LongestSetup = TimeSpan.FromHours(2);
+
     /// <summary>Windows Installer holds this mutex while a package installs: an upgrade stops the service on purpose.</summary>
     private static bool SetupRunning()
     {
         if (Mutex.TryOpenExisting(@"Global\_MSIExecute", out var m))
         {
             m.Dispose();
-            return true;
+            _setupSince ??= DateTime.UtcNow;
+            return DateTime.UtcNow - _setupSince < LongestSetup;
         }
+        _setupSince = null;
         return false;
     }
 

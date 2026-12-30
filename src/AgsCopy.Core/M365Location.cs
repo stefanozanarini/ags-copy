@@ -22,7 +22,7 @@ public sealed record M365Location(string DriveId, string FolderPath)
     /// <summary>Path in the library of an item below this folder ("" = the folder itself).</summary>
     public string Resolve(string relative)
     {
-        var r = relative.Replace('\\', '/').Trim('/');
+        var r = Sync.SyncPath.Remote(relative);
         return r.Length == 0 ? FolderPath : FolderPath.Length == 0 ? r : FolderPath + "/" + r;
     }
 

@@ -70,6 +70,7 @@ public sealed class JobTransfer(JobStore store, NetworkAccounts network, M365Acc
         {
             Password = c.ProtectedPassword is { } p ? CredentialProtector.Unprotect(p) : null,
             PrivateKey = c.ProtectedPrivateKey is { } k ? CredentialProtector.Unprotect(k) : null,
+            Host = PathUtil.HostOf(e.Path),
         };
         if (x.Password != null || x.PrivateKey != null) secrets.Endpoints[key] = x;
     }
@@ -160,6 +161,12 @@ public sealed class JobTransfer(JobStore store, NetworkAccounts network, M365Acc
                 c.ProtectedPassword = c.ProtectedPrivateKey = null;
                 c.HasPassword = c.HasPrivateKey = false;
                 var secret = secrets?.Endpoints.GetValueOrDefault(key);
+                // Sealed for another machine than the one the job now points to: not sent there.
+                if (secret?.Host is { } host && !string.Equals(host, PathUtil.HostOf(e.Path), StringComparison.OrdinalIgnoreCase))
+                {
+                    log.LogWarning("Import: the password for {Host} is not used for {Path}, which points elsewhere.", host, e.Path);
+                    secret = null;
+                }
                 if (secret?.Password is { } p) c.ProtectedPassword = CredentialProtector.Protect(p);
                 if (secret?.PrivateKey is { } k) c.ProtectedPrivateKey = CredentialProtector.Protect(k);
                 // Applied again without passwords: what this computer already has for the same user stays.
@@ -191,6 +198,9 @@ public sealed class JobTransfer(JobStore store, NetworkAccounts network, M365Acc
                     enc.Salt = Convert.ToBase64String(AgsCopy.Core.Sync.CryptKey.NewSalt());
                     enc.Rounds = AgsCopy.Core.Sync.CryptKey.Iterations;
                 }
+                // A file cannot weaken the key new backups get: files written before keep their rounds in their header.
+                if (enc.Rounds is < AgsCopy.Core.Sync.CryptKey.Iterations or > AgsCopy.Core.Sync.CryptKey.MaxRounds)
+                    enc.Rounds = AgsCopy.Core.Sync.CryptKey.Iterations;
                 enc.Previous = passwords.Skip(1).Select(p => new EncryptionKeyRecord { ProtectedPassword = CredentialProtector.Protect(p), RetiredUtc = DateTime.UtcNow }).ToList();
                 if (enc.ProtectedPassword == null && job.Options.Encrypt) item.ToDo.Add(Loc.Tl(lang, "import.todo.encrypt"));
             }

@@ -166,15 +166,22 @@ public sealed class RestoreBrowser(ISourceStore backup, Func<byte[], int, IEnume
     {
         var result = new RestoreResult();
         Directory.CreateDirectory(targetFolder);
+        // The service restores as SYSTEM, often into a folder a user may write: a junction that user puts there
+        // (or in place of a folder being restored) is never written through.
+        var guard = new LinkGuard.Below(targetFolder);
         foreach (var item in items)
         {
             ct.ThrowIfCancellationRequested();
-            var target = Path.Combine(targetFolder, item.Relative.Replace('/', Path.DirectorySeparatorChar));
+            var target = "";
             try
             {
+                // Names come from the backup (an SFTP server may hold "..\\"): never a path outside the target.
+                target = SyncPath.Local(targetFolder, item.Relative);
+                guard.Check(target, self: true);
                 if (item.IsDirectory)
                 {
                     Directory.CreateDirectory(target);
+                    guard.Check(target, self: true);
                     continue;
                 }
                 if (File.Exists(target) && !overwrite)
@@ -183,7 +190,8 @@ public sealed class RestoreBrowser(ISourceStore backup, Func<byte[], int, IEnume
                     continue;
                 }
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                var temp = target + SyncEngine.TempSuffix;
+                guard.Check(target, self: true);
+                var temp = guard.Check(target + SyncEngine.TempSuffix, self: true);
                 var inner = Encrypted(item.Stored) ? item.Stored[..^AgsCrypt.Suffix.Length] : item.Stored;
                 var unpack = inner.EndsWith(Compression.Suffix, StringComparison.OrdinalIgnoreCase) && IsMarked(item.Stored);
                 using (var input = OpenPlain(item.Stored))
@@ -204,7 +212,7 @@ public sealed class RestoreBrowser(ISourceStore backup, Func<byte[], int, IEnume
             }
             catch (Exception e) when (SyncEngine.IsIo(e) || e is InvalidDataException or CryptographicException)
             {
-                try { File.Delete(target + SyncEngine.TempSuffix); } catch (Exception d) when (SyncEngine.IsIo(d)) { }
+                if (target.Length > 0) try { File.Delete(target + SyncEngine.TempSuffix); } catch (Exception d) when (SyncEngine.IsIo(d)) { }
                 if (result.Errors.Count < ErrorCollector.MaxErrors)
                     result.Errors.Add(new CopyError(backup.Display(item.Stored), e is UnauthorizedAccessException ? 5 : e.HResult & 0xFFFF, "Restoring", e.Message));
             }
