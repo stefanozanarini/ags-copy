@@ -506,7 +506,9 @@ $msiConfig.jobs[0].name = 'e2e-msi'
 [IO.File]::WriteAllText($configFile, ($msiConfig | ConvertTo-Json -Depth 30))
 $p = Start-Process msiexec.exe -ArgumentList "/i `"$((Resolve-Path $Msi).Path)`" /qn REINSTALL=ALL REINSTALLMODE=omus CONFIG=`"$configFile`" CONFIGPASSWORD=`"file password 123`" TRAY=0 /l*v `"$env:TEMP\agscopy-reinstall.log`"" -Wait -PassThru
 Check ($p.ExitCode -eq 0) "msiexec with CONFIG, CONFIGPASSWORD and TRAY=0: exit code $($p.ExitCode)"
-Check (-not (Select-String -Path "$env:TEMP\agscopy-reinstall.log" -Pattern 'file password 123' -Quiet)) 'the password is not in the installer log'
+$leaks = @(Select-String -Path "$env:TEMP\agscopy-reinstall.log" -Pattern 'file password 123' -SimpleMatch)
+foreach ($l in $leaks) { Write-Host ("     log line {0}: {1}" -f $l.LineNumber, ($l.Line -replace 'file password 123', '*****')) }
+Check ($leaks.Count -eq 0) 'the password is not in the installer log'
 Check (-not (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'AGS-Copy' -ErrorAction SilentlyContinue)) 'no tray at logon with TRAY=0'
 Restart-Service 'AGS-Copy'
 WaitFor { Call 'status' } 60 'the service pipe' | Out-Null
