@@ -54,6 +54,7 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
+        if (args.Length > 0 && args[0] == InstallerPassword.Command) return InstallerPassword.Store();
         var a = new Args(args);
         Loc.Language = a.Value("--lang") ?? (System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "it" ? "it" : "en");
         try
@@ -301,6 +302,44 @@ public static class Program
 }
 
 public sealed class UsageException(string message) : Exception(message);
+
+/// <summary>
+/// Run by the installer only, as SYSTEM: puts CONFIGPASSWORD where the service takes it from. Windows Installer
+/// would write a registry value of its own to the log, hidden property or not; this step's command line is kept
+/// out of it. The password is everything after the command on the raw command line, quotes and all, so no
+/// character of it needs escaping. Not in the help.
+/// </summary>
+public static class InstallerPassword
+{
+    public const string Command = "installer-password";
+
+    public static int Store()
+    {
+        var line = GetCommandLineW();
+        var at = line.IndexOf(" " + Command, StringComparison.Ordinal);
+        if (at < 0) return Program.Usage;
+        var password = line[(at + Command.Length + 1)..];
+        if (password.StartsWith(' ')) password = password[1..];
+        if (password.Length == 0) return Program.Usage;
+        try
+        {
+            using var hklm = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64);
+            using var key = hklm.CreateSubKey(@"SOFTWARE\AGS-Copy\Setup", writable: true);
+            key.SetValue("ConfigPassword", password, Microsoft.Win32.RegistryValueKind.String);
+            return Program.Success;
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+            Console.Error.WriteLine(e.Message);
+            return Program.Refused;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "GetCommandLineW", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr GetCommandLineWNative();
+
+    private static string GetCommandLineW() => System.Runtime.InteropServices.Marshal.PtrToStringUni(GetCommandLineWNative()) ?? "";
+}
 
 /// <summary>The command, its plain arguments, and its --options (with a value, or flags).</summary>
 public sealed class Args

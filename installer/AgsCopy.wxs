@@ -34,6 +34,17 @@
     </Property>
     <SetProperty Id="TRAY" Value="[SAVEDTRAY]" After="AppSearch" Sequence="both" Condition="NOT TRAY AND SAVEDTRAY" />
 
+    <!-- CONFIGPASSWORD reaches the registry through agscopy.exe, run as SYSTEM by a step whose command line stays
+         out of the log: a RegistryValue would be written to the log with the password in it, hidden or not. -->
+    <Property Id="StoreConfigPassword" Hidden="yes" />
+    <SetProperty Id="StoreConfigPassword" Value="&quot;[INSTALLFOLDER]agscopy.exe&quot; installer-password [CONFIGPASSWORD]"
+                 Before="StoreConfigPassword" Sequence="execute" Condition="CONFIGPASSWORD AND NOT REMOVE" />
+    <CustomAction Id="StoreConfigPassword" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+    <InstallExecuteSequence>
+      <Custom Action="StoreConfigPassword" After="WriteRegistryValues" Condition="CONFIGPASSWORD AND NOT REMOVE" />
+    </InstallExecuteSequence>
+
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="AGS-Copy" />
     </StandardDirectory>
@@ -88,9 +99,6 @@
       </Component>
       <Component Id="SetupConfig" Permanent="yes" Transitive="yes" Condition="CONFIG">
         <RegistryValue Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup" Name="ConfigFile" Type="string" Value="[CONFIG]" KeyPath="yes" />
-      </Component>
-      <Component Id="SetupPassword" Permanent="yes" Transitive="yes" Condition="CONFIGPASSWORD">
-        <RegistryValue Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup" Name="ConfigPassword" Type="string" Value="[CONFIGPASSWORD]" KeyPath="yes" />
       </Component>
       <Component Id="SetupTray" Permanent="yes" Transitive="yes" Condition="TRAY">
         <RegistryValue Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup" Name="Tray" Type="string" Value="[TRAY]" KeyPath="yes" />
