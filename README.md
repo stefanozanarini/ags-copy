@@ -202,7 +202,9 @@ Italian (default) and English.
 - **Compression** (option, per job), of the files worth it: photos, videos, archives, PDFs and
   Office documents, already compressed, are left as they are (`Compression.cs`).
   - NTFS destination (local disk or Windows share): robocopy copies as usual, then the copies
-    are compressed with Windows (NTFS) compression. They stay ordinary files.
+    are compressed with Windows (NTFS) compression. They stay ordinary files. Before choosing,
+    a test file is compressed in the destination: a NAS that declares NTFS compression and then
+    refuses it ("Incorrect function") is treated as one without it.
   - Any other destination (a NAS without NTFS compression, SFTP, OneDrive/SharePoint): each such file is written as
     `name.gz` while it is copied, so no temporary space is needed on the PC. 7-Zip and Windows 11
     Explorer open them. A name with no room left for `.gz` (255 characters, or 255 UTF-8 bytes on

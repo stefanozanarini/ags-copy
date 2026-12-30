@@ -1017,7 +1017,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         if (part.Options.Compress)
         {
             var c = NtfsCompression.CompressTree(run.Dst, ct);
-            notes.Add(run.Label + Loc.Fl(lang, "run.ntfs", Fmt.Count(c.Files, culture), Fmt.Bytes(c.Saved, culture)));
+            notes.Add(run.Label + (c.Unsupported ? Loc.Fl(lang, "run.ntfs.unsupported")
+                : Loc.Fl(lang, "run.ntfs", Fmt.Count(c.Files, culture), Fmt.Bytes(c.Saved, culture))));
             foreach (var error in c.Errors) versions.Errors.Add(new CopyError(error, 0, "Compressing", ""));
         }
     }

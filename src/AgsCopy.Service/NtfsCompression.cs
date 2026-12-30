@@ -16,16 +16,52 @@ public static class NtfsCompression
     private const uint FsctlSetCompression = 0x9C040;
     private const short CompressionFormatDefault = 1;
     private const long MinSize = 8 * 1024;
+    private const int ErrorInvalidFunction = 1;
+    private const int ErrorNotSupported = 50;
 
-    /// <summary>True when the volume of the folder (local or share) supports NTFS compression.</summary>
+    /// <summary>
+    /// True when the volume of the folder (local or share) supports NTFS compression. Some NAS declare it and then
+    /// refuse every file ("Incorrect function"): a test file in the folder, compressed and deleted, tells them apart.
+    /// </summary>
     public static bool Supported(string folder)
     {
         var root = PathUtil.IsUnc(folder) ? PathUtil.WithSlash(PathUtil.ShareRoot(folder)!) : Path.GetPathRoot(folder);
         if (string.IsNullOrEmpty(root)) return false;
-        return GetVolumeInformation(root, null, 0, out _, out _, out var flags, null, 0) && (flags & FileFileCompression) != 0;
+        if (!GetVolumeInformation(root, null, 0, out _, out _, out var flags, null, 0) || (flags & FileFileCompression) == 0) return false;
+        return Probe(folder) != false;
     }
 
-    public sealed record Result(long Files, long Bytes, long Saved, List<string> Errors);
+    /// <summary>
+    /// Compresses a test file in the folder, or in its nearest existing parent. False when the volume refuses the
+    /// request; null when the test file cannot be written there, and the volume's word is taken as it is.
+    /// </summary>
+    private static bool? Probe(string folder)
+    {
+        var dir = folder;
+        while (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) dir = Path.GetDirectoryName(dir);
+        if (string.IsNullOrEmpty(dir)) return null;
+        var path = Path.Combine(dir, $".agscopy-compression-test-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            using var handle = File.OpenHandle(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+                FileOptions.DeleteOnClose);
+            var format = CompressionFormatDefault;
+            if (DeviceIoControl(handle, FsctlSetCompression, ref format, sizeof(short), IntPtr.Zero, 0, out _, IntPtr.Zero)) return true;
+            return Marshal.GetLastWin32Error() is ErrorInvalidFunction or ErrorNotSupported ? false : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        finally
+        {
+            // DeleteOnClose may not be honoured by every share.
+            try { File.Delete(path); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <param name="Unsupported">The destination refused compression: the files are left as they are, without errors.</param>
+    public sealed record Result(long Files, long Bytes, long Saved, List<string> Errors, bool Unsupported = false);
 
     /// <summary>Compresses the compressible files of the tree that are not compressed yet.</summary>
     public static Result CompressTree(string root, CancellationToken ct)
@@ -52,6 +88,11 @@ public static class NtfsCompression
                 files++;
                 bytes += f.Length;
                 if (low != uint.MaxValue || Marshal.GetLastWin32Error() == 0) saved += f.Length - (((long)high << 32) | low);
+            }
+            catch (Win32Exception e) when (e.NativeErrorCode is ErrorInvalidFunction or ErrorNotSupported)
+            {
+                // The volume cannot compress at all: one file is enough to know, the others would fail the same way.
+                return new Result(files, bytes, saved, errors, true);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
             {
