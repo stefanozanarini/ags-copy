@@ -398,27 +398,27 @@ Check (-not (Call 'api.provision' @{ name = 'backup-console' } -AllowError).ok -
 
 Step 'agscopy.exe: run jobs, copy at once, export and apply'
 $agscopy = "$env:ProgramFiles\AGS-Copy\agscopy.exe"
-function Cli { $out = & $agscopy @args 2>&1 | Out-String; [pscustomobject]@{ code = $LASTEXITCODE; out = $out } }
-Check ((Cli version).code -eq 0) "agscopy version: $((Cli version).out.Trim())"
+function AgsCli { $out = & $agscopy @args 2>&1 | Out-String; [pscustomobject]@{ code = $LASTEXITCODE; out = $out } }
+Check ((AgsCli version).code -eq 0) "agscopy version: $((AgsCli version).out.Trim())"
 Check ([Environment]::GetEnvironmentVariable('PATH', 'Machine') -like "*$env:ProgramFiles\AGS-Copy*") 'the install folder is on the PATH'
-$list = (Cli jobs --json).out | ConvertFrom-Json
+$list = (AgsCli jobs --json).out | ConvertFrom-Json
 Check (@($list | Where-Object { $_.name -eq 'e2e' }).Count -eq 1) 'agscopy jobs lists the jobs'
-$r = Cli run e2e --wait
+$r = AgsCli run e2e --wait
 Check ($r.code -eq 0) "agscopy run e2e --wait: exit $($r.code) $($r.out.Trim())"
 Check ((JobStatus $job.id).lastRun.trigger -eq 'Command') 'the run is marked as started from the command line'
-Check ((Cli run 'no such job').code -eq 4) 'an unknown job is refused (exit 4)'
-Check ((Cli frobnicate).code -eq 64) 'a wrong command line (exit 64)'
+Check ((AgsCli run 'no such job').code -eq 4) 'an unknown job is refused (exit 4)'
+Check ((AgsCli frobnicate).code -eq 64) 'a wrong command line (exit 64)'
 $cliDst = "$work\cli-copy"
-$r = Cli copy --source $src --dest $cliDst --name 'e2e-cli' --exclude '*.jpg'
+$r = AgsCli copy --source $src --dest $cliDst --name 'e2e-cli' --exclude '*.jpg'
 Check ($r.code -eq 0 -and (Text "$cliDst\a.txt") -eq (Text "$src\a.txt") -and -not (Test-Path "$cliDst\photo.jpg")) "agscopy copy: exit $($r.code), a.txt copied, photo.jpg excluded"
-$r = Cli copy --source $src --dest $cliDst --name 'e2e-cli'
+$r = AgsCli copy --source $src --dest $cliDst --name 'e2e-cli'
 Check ($r.code -eq 0 -and (Test-Path "$cliDst\photo.jpg")) 'the same copy again updates its job'
 Check (@((Call 'jobs.list') | Where-Object { $_.name -like 'e2e-cli*' }).Count -eq 1) 'one e2e-cli job'
 $exportFile = "$work\export.agscopy"
-$r = Cli export e2e-cli e2e-encrypted -o $exportFile --password 'file password 123'
+$r = AgsCli export e2e-cli e2e-encrypted -o $exportFile --password 'file password 123'
 Check ($r.code -eq 0 -and (Test-Path $exportFile)) "agscopy export: exit $($r.code)"
 $before = @(Call 'jobs.list').Count
-$r = Cli import $exportFile --password 'file password 123'
+$r = AgsCli import $exportFile --password 'file password 123'
 Check ($r.code -eq 0 -and $r.out -like '*updated*e2e-cli*' -and @(Call 'jobs.list').Count -eq $before) "agscopy import applies in place: $($r.out.Trim())"
 $enc = @(Call 'jobs.list') | Where-Object { $_.name -eq 'e2e-encrypted' }
 Check ($enc.encryption.hasPassword) 'the applied job keeps its encryption password'
