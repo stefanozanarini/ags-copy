@@ -517,7 +517,8 @@ $m = (Call 'jobs.list') | Where-Object { $_.name -eq 'e2e-msi' }
 Check ($m.encryption.hasPassword) 'applied with the passwords the file password opened'
 $setup = Get-ItemProperty 'HKLM:\SOFTWARE\AGS-Copy\Setup'
 Check ($setup.ConfigFile -eq $configFile -and -not $setup.ConfigPassword -and $setup.Tray -eq '0') 'the password left the registry; file and tray choice kept'
-$keyAcl = (Get-Acl 'HKLM:\SOFTWARE\AGS-Copy\Setup').Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
+# Read as SIDs: names such as ALL APPLICATION PACKAGES cannot be translated back.
+$keyAcl = (Get-Acl 'HKLM:\SOFTWARE\AGS-Copy\Setup').GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique
 Check (@($keyAcl | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544' }).Count -eq 0) "the Setup key is for SYSTEM and Administrators only ($($keyAcl -join ', '))"
 
 Step 'Uninstall'
