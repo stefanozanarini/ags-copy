@@ -37,19 +37,33 @@ public static class DataDirectory
     /// </summary>
     private static string? Untrusted(string path)
     {
+        try
+        {
+            return MoveIfUntrusted(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            // Cannot be moved (a file held open in it): its permissions are reset all the same (Protect), and it
+            // is said in the service's log. The service starts in any case.
+            return $"{path} could not be moved aside ({e.Message}); its permissions were reset";
+        }
+    }
+
+    private static string? MoveIfUntrusted(string path)
+    {
         if (!Directory.Exists(path)) return null;
         var info = new DirectoryInfo(path);
-        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint) && LinkGuard.IsLink(path))
         {
             if (LinkGuard.Untrusted(path) == null) return null; // a link the administrators made: their choice
             Directory.Delete(path);
-            return path + " (link removed)";
+            return $"the link {path} was removed and the folder made again";
         }
         if (info.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner && LinkGuard.Trusted(owner))
             return null;
         var aside = $"{path}.untrusted-{DateTime.Now:yyyyMMdd-HHmmss}";
         Directory.Move(path, aside);
-        return aside;
+        return $"moved to {aside} and made again";
     }
 
     private static void Protect(DirectoryInfo dir)

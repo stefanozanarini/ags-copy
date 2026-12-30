@@ -39,7 +39,7 @@ public static class ServiceHost
         var host = builder.Build();
         if (moved != null)
             host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("AgsCopy.Service.DataDirectory").LogWarning(
-                "{Dir} was not made by the service (its owner is a user who is not an administrator, or it was a link): moved to {Aside} and made again.",
+                "{Dir} was not made by the service (its owner is a user who is not an administrator, or it was a link): {Aside}.",
                 AppPaths.DataDir, moved);
         return host;
     }

@@ -3,7 +3,8 @@ using AgsCopy.Core.Models;
 
 namespace AgsCopy.Core.Robocopy;
 
-public sealed record RobocopyTask(string Source, string Destination, RobocopyPass Pass, IReadOnlyCollection<string>? RootExcludedDirs = null)
+/// <param name="Excluded">Full paths left out with /XD whatever the pass: junctions users made in the destination, and the source folders that would be copied into them.</param>
+public sealed record RobocopyTask(string Source, string Destination, RobocopyPass Pass, IReadOnlyCollection<string>? RootExcludedDirs = null, IReadOnlyCollection<string>? Excluded = null)
 {
     public string Label => Pass == RobocopyPass.Folder ? PathUtil.LastName(Source) : "(root)";
 }

@@ -923,6 +923,25 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             tasks.AddRange(planned.Select(t => (t, s, consoleSource)));
         }
 
+        // Robocopy writes (and a mirror deletes) through any junction it meets in the destination: those a user
+        // who is not an administrator made are left out, they and what the source would copy into them.
+        var links = LinkGuard.FindUntrusted(PathUtil.NormalizeDir(run.Dst), Versions.FolderName, ct);
+        if (links.Count > 0)
+        {
+            notes.Add(run.Label + Loc.Fl(lang, "run.dest.links", links.Count, string.Join(", ", links.Take(5))));
+            record.Outcome = Worse(record.Outcome, RunOutcome.Warning);
+            log.LogWarning("Job {Name}: links made by users left out of the destination: {Links}", part.Name, string.Join(", ", links));
+            for (var i = 0; i < tasks.Count; i++)
+            {
+                var t = tasks[i].Task;
+                var top = PathUtil.NormalizeDir(t.Destination).TrimEnd('\\') + "\\";
+                var excluded = links.Where(l => l.StartsWith(top, StringComparison.OrdinalIgnoreCase))
+                    .SelectMany(l => new[] { l, PathUtil.Combine(PathUtil.NormalizeDir(t.Source), l[top.Length..]) })
+                    .ToList();
+                if (excluded.Count > 0) tasks[i] = tasks[i] with { Task = t with { Excluded = excluded } };
+            }
+        }
+
         var first = parts.Count;
         var activities = new ProcessActivity[tasks.Count];
         var counters = new ProgressCounter[tasks.Count];
@@ -980,7 +999,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
                 }
             }
 
-            var args = RobocopyArgs.Build(job, t.Source, t.Destination, t.Pass, false, parts[first + i].File, true, t.RootExcludedDirs);
+            var args = RobocopyArgs.Build(job, t.Source, t.Destination, t.Pass, false, parts[first + i].File, true, t.RootExcludedDirs, t.Excluded);
             lock (parts) parts[first + i] = parts[first + i] with { Command = "robocopy " + CommandLine.Join(args) };
 
             var counter = counters[i];
@@ -1271,7 +1290,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     private static async Task<string> ListAsync(CopyJob job, RobocopyTask t, Action<string>? onLine, CancellationToken ct)
     {
         var listFile = Path.Combine(AppPaths.TempDir, $"list-{Guid.NewGuid():N}.log");
-        var args = RobocopyArgs.Build(job, t.Source, t.Destination, t.Pass, true, listFile, onLine != null, t.RootExcludedDirs);
+        var args = RobocopyArgs.Build(job, t.Source, t.Destination, t.Pass, true, listFile, onLine != null, t.RootExcludedDirs, t.Excluded);
         await RobocopyProcess.RunAsync(args, onLine, ct);
         return listFile;
     }
@@ -1310,7 +1329,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
                 // Neither what moves nor where it goes may be behind a junction a user made.
                 if (LinkGuard.Applies(s.Dst)) LinkGuard.CheckBelow(s.Dst, m.DestinationPath);
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                if (LinkGuard.Applies(versionsRoot)) LinkGuard.CheckBelow(Path.GetDirectoryName(versionsRoot)!, Path.GetDirectoryName(target)!);
+                if (LinkGuard.Applies(versionsRoot)) LinkGuard.CheckBelow(Path.GetDirectoryName(versionsRoot) ?? versionsRoot, Path.GetDirectoryName(target)!);
                 if (m.IsDirectory) Directory.Move(m.DestinationPath, target);
                 else File.Move(m.DestinationPath, target);
                 result.Count++;
@@ -1337,7 +1356,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             try
             {
                 if (LinkGuard.Applies(s.Dst)) LinkGuard.CheckBelow(s.Dst, Path.GetDirectoryName(m.DestinationPath)!);
-                if (m.IsDirectory && new DirectoryInfo(m.DestinationPath) is { Exists: true } d && d.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                if (m.IsDirectory && new DirectoryInfo(m.DestinationPath) is { Exists: true } d && d.Attributes.HasFlag(FileAttributes.ReparsePoint) && LinkGuard.IsLink(d.FullName))
                 {
                     Directory.Delete(m.DestinationPath); // the link only, never what it points to
                     record.DirsExtra++;
@@ -1387,7 +1406,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             try
             {
                 // Swapped for a link since it was listed: only the link goes.
-                if (File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint))
+                if (LinkGuard.IsLink(dir))
                 {
                     Directory.Delete(dir);
                     continue;

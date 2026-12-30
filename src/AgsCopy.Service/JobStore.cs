@@ -50,6 +50,9 @@ public sealed class JobStore
             for (var i = 0; i < job.Destinations.Count; i++)
                 job.Destinations[i].Credential = Protect(job.Destinations[i], JobExecutor.StoredDestination(existing, job.Destinations[i], i), lang);
             job.Encryption = EncryptionKeys.Protect(job, existing?.Encryption, lang);
+            // What only viewers get in place of a script never replaces it.
+            if (job.Scripts.Before == HiddenScript) job.Scripts.Before = existing?.Scripts.Before;
+            if (job.Scripts.After == HiddenScript) job.Scripts.After = existing?.Scripts.After;
             job.CreatedUtc = existing?.CreatedUtc ?? DateTime.UtcNow;
             job.ModifiedUtc = DateTime.UtcNow;
 

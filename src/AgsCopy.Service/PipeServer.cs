@@ -44,6 +44,9 @@ public sealed class PipeServer(
         // The first instance must be this service's own: a program that created the name while the service was
         // stopped would otherwise get part of the connections (and what the GUI sends on them).
         var owned = false;
+        // Loads what the admin check needs now, not while it impersonates a client (see ClientIsAdministrator).
+        using (var self = WindowsIdentity.GetCurrent())
+            _ = self.IsSystem | new WindowsPrincipal(self).IsInRole(WindowsBuiltInRole.Administrator) | self.IsAnonymous;
         while (!ct.IsCancellationRequested)
         {
             NamedPipeServerStream server;
@@ -438,19 +441,25 @@ public sealed class PipeServer(
     /// </summary>
     private bool ClientIsAdministrator(NamedPipeServerStream server, string? command)
     {
-        var admin = false;
+        // While impersonating an Identification-level client the thread may open no file, so it may not load an
+        // assembly either: inside, only the token is taken (its types loaded beforehand, see ExecuteAsync); the
+        // groups are read after.
+        WindowsIdentity? identity = null;
+        bool admin;
         try
         {
-            server.RunAsClient(() =>
-            {
-                using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
-                admin = !identity.IsAnonymous && (identity.IsSystem || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator));
-            });
+            // The thread's token only: null when the impersonation did not take, never the service's own (SYSTEM).
+            server.RunAsClient(() => identity = WindowsIdentity.GetCurrent(ifImpersonating: true));
+            admin = identity is { IsAnonymous: false } && (identity.IsSystem || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator));
         }
         catch (Exception e)
         {
             log.LogWarning(e, "Cannot identify the pipe client");
             return false;
+        }
+        finally
+        {
+            identity?.Dispose();
         }
         if (!admin && command != null) log.LogInformation("Refused {Command}: the pipe client is not an elevated administrator.", command);
         return admin;

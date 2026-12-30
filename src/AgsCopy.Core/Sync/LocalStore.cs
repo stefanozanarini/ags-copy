@@ -12,7 +12,9 @@ public class LocalSource(string root, bool followLinks = false, bool reportLinks
 
     protected string Full(string relative) => SyncPath.Local(Root, relative);
 
-    public string Display(string relative) => Full(relative);
+    /// <summary>For logs and reports only, never to open anything: shows even a name <see cref="SyncPath.Local"/> refuses.</summary>
+    public string Display(string relative) =>
+        relative.Length == 0 ? Root : Path.Combine(Root, relative.Replace('/', Path.DirectorySeparatorChar));
 
     public bool Exists() => Directory.Exists(Full(""));
 
@@ -130,7 +132,7 @@ public sealed class LocalTarget(string root) : LocalSource(root), ITargetStore
                 // Not empty: what is left in it goes too.
             }
             // Swapped for a link meanwhile: the link goes, nothing it points to is touched.
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            if (LinkGuard.IsLink(path))
             {
                 Directory.Delete(path);
                 return;

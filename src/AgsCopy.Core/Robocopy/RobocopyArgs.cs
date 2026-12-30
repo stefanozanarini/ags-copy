@@ -29,7 +29,8 @@ public static class RobocopyArgs
         bool listOnly,
         string? unicodeLog,
         bool tee,
-        IReadOnlyCollection<string>? rootExcludedDirs = null)
+        IReadOnlyCollection<string>? rootExcludedDirs = null,
+        IReadOnlyCollection<string>? excludedPaths = null)
     {
         var o = job.Options;
         var a = new List<string> { PathUtil.NormalizeDir(source), PathUtil.NormalizeDir(destination) };
@@ -76,6 +77,7 @@ public static class RobocopyArgs
         // Always, even with versions turned off: a mirror must never purge the kept versions.
         xd.Add(Versions.FolderName);
         if (pass == RobocopyPass.Root && rootExcludedDirs != null) xd.AddRange(rootExcludedDirs);
+        if (excludedPaths != null) xd.AddRange(excludedPaths);
         if (xd.Count > 0)
         {
             a.Add("/XD");
@@ -102,12 +104,11 @@ public static class RobocopyArgs
     }
 
     /// <summary>
-    /// Robocopy switches extra arguments may not hold. /MOV and /MOVE delete the source after copying, /M clears
-    /// its archive attribute: AGS-Copy only ever reads the source. /JOB loads switches from a file (/MOV among
-    /// them), /SD and /DD swap the folders, /SAVE and the /LOG switches write a file wherever they say, as SYSTEM.
+    /// Robocopy switches extra arguments may not hold, as they could change the source: /MOV and /MOVE delete it
+    /// after copying, /M clears its archive attribute (AGS-Copy only ever reads the source); /JOB loads switches
+    /// from a file (/MOV among them), /SD, /DD, /NOSD and /NODD change which folders are copied.
     /// </summary>
-    private static readonly string[] Forbidden =
-        ["/MOV", "/MOVE", "/M", "/JOB", "/SAVE", "/SD", "/DD", "/NOSD", "/NODD", "/QUIT", "/LOG", "/LOG+", "/UNILOG", "/UNILOG+"];
+    private static readonly string[] Forbidden = ["/MOV", "/MOVE", "/M", "/JOB", "/SD", "/DD", "/NOSD", "/NODD"];
 
     public static List<string> SourceWritingSwitches(string? extraArguments) =>
         string.IsNullOrWhiteSpace(extraArguments)

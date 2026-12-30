@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 
@@ -30,8 +31,57 @@ public static class LinkGuard
         {
             return null;
         }
-        if ((a & FileAttributes.ReparsePoint) == 0) return null;
-        return TrustedOwner(path) ? null : path;
+        if ((a & FileAttributes.ReparsePoint) == 0 || !IsLink(path, a)) return null;
+        return TrustedOwner(path) || OnlyAdministratorsCreateIn(Path.GetDirectoryName(Path.GetFullPath(path))) ? null : path;
+    }
+
+    /// <summary>
+    /// Whether only SYSTEM, the administrators and TrustedInstaller may create anything in <paramref name="folder"/>:
+    /// a link there was made by one of them, whoever owns it (an administrator working without elevation owns
+    /// what he makes himself, not the Administrators group).
+    /// </summary>
+    private static bool OnlyAdministratorsCreateIn(string? folder)
+    {
+        if (!OperatingSystem.IsWindows() || folder == null) return false;
+        try
+        {
+            var security = new DirectoryInfo(folder).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            // Its owner may always change who writes there.
+            if (security.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner || !Trusted(owner)) return false;
+            const FileSystemRights create = FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories | FileSystemRights.ChangePermissions
+                | FileSystemRights.TakeOwnership | (FileSystemRights)0x40000000 /* GENERIC_WRITE */ | (FileSystemRights)0x10000000 /* GENERIC_ALL */;
+            foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            {
+                if (rule.AccessControlType != AccessControlType.Allow || rule.PropagationFlags.HasFlag(PropagationFlags.InheritOnly)) continue;
+                if (rule.IdentityReference is SecurityIdentifier sid && Trusted(sid)) continue;
+                if ((rule.FileSystemRights & create) != 0) return false;
+            }
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// A junction or symbolic link: what can point elsewhere. OneDrive folders and files, deduplicated files on
+    /// Windows Server and other reparse points that are not links are plain folders and files here.
+    /// </summary>
+    public static bool IsLink(string path) =>
+        File.GetAttributes(path) is var a && (a & FileAttributes.ReparsePoint) != 0 && IsLink(path, a);
+
+    private static bool IsLink(string path, FileAttributes a)
+    {
+        try
+        {
+            FileSystemInfo info = (a & FileAttributes.Directory) != 0 ? new DirectoryInfo(path) : new FileInfo(path);
+            return info.LinkTarget != null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return true; // unreadable: taken for a link, then judged by its owner
+        }
     }
 
     /// <summary><see cref="IOException"/> when <paramref name="path"/> is a link that may not be gone through.</summary>
@@ -57,10 +107,55 @@ public static class LinkGuard
     {
         var top = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        if (!full.StartsWith(top + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(full, top, StringComparison.OrdinalIgnoreCase)) return; // nothing between them
+        if (!IsInside(full, top))
             throw new IOException($"{path} is not inside {root}.");
         for (var p = full; p.Length > top.Length; p = Path.GetDirectoryName(p) ?? top)
             Check(p);
+    }
+
+    /// <summary>Whether <paramref name="full"/> lies below <paramref name="top"/>; a drive root ("E:\\") keeps its separator.</summary>
+    private static bool IsInside(string full, string top) =>
+        full.Length > top.Length && full.StartsWith(Path.EndsInDirectorySeparator(top) ? top : top + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Folders of a volume root that are Windows' own: never walked.</summary>
+    private static readonly string[] SystemFolders = ["$RECYCLE.BIN", "System Volume Information"];
+
+    /// <summary>
+    /// The links below <paramref name="root"/> that may not be gone through, not looking inside any link or
+    /// <paramref name="skip"/> folder: robocopy, which writes through what it finds, is told to leave them out.
+    /// </summary>
+    public static List<string> FindUntrusted(string root, string? skip, CancellationToken ct)
+    {
+        var found = new List<string>();
+        if (!Applies(root) || !Directory.Exists(root)) return found;
+        var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = 0, RecurseSubdirectories = false };
+        var pending = new Stack<string>([root]);
+        while (pending.TryPop(out var dir))
+        {
+            ct.ThrowIfCancellationRequested();
+            IEnumerable<DirectoryInfo> children;
+            try
+            {
+                children = new DirectoryInfo(dir).EnumerateDirectories("*", options).ToList();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+            foreach (var d in children)
+            {
+                if (d.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    if (Untrusted(d.FullName) != null) found.Add(d.FullName);
+                    continue; // never walked into, trusted or not: robocopy checks no further either
+                }
+                if (dir == root && skip != null && d.Name.Equals(skip, StringComparison.OrdinalIgnoreCase)) continue;
+                if (SystemFolders.Contains(d.Name, StringComparer.OrdinalIgnoreCase) && Path.GetDirectoryName(d.FullName) == Path.GetPathRoot(d.FullName)) continue;
+                pending.Push(d.FullName);
+            }
+        }
+        return found;
     }
 
     /// <summary>
@@ -83,7 +178,7 @@ public static class LinkGuard
                 _rootChecked = true;
             }
             var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-            if (!full.StartsWith(_root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            if (!IsInside(full, _root))
                 throw new IOException($"{path} is not inside {_root}.");
             var pending = new Stack<string>();
             for (var p = Path.GetDirectoryName(full); p != null && p.Length > _root.Length && !_checked.Contains(p); p = Path.GetDirectoryName(p))

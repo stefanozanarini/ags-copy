@@ -262,9 +262,7 @@ public class RobocopyArgsTests
     [InlineData("/move")]
     [InlineData("/XO /M")]
     [InlineData("/JOB:C:\\x.rcj")]
-    [InlineData("/LOG+:C:\\Windows\\x.dll")]
-    [InlineData("/unilog:x")]
-    [InlineData("/SAVE:x")]
+    [InlineData("/sd:C:\\other")]
     public void Source_writing_extra_switches_are_refused(string extra)
     {
         var job = Job(CopyMode.Copy);
@@ -284,8 +282,19 @@ public class RobocopyArgsTests
     }
 
     [Fact]
+    public void Junctions_users_made_in_the_destination_are_left_out_in_every_pass()
+    {
+        var job = Job(CopyMode.Mirror);
+        var args = RobocopyArgs.Build(job, @"C:\a", @"D:\b", RobocopyPass.Full, false, null, false, null, [@"D:\b\pwn", @"C:\a\pwn"]);
+        var xd = args.IndexOf("/XD");
+        Assert.True(xd > 0);
+        Assert.Contains(@"D:\b\pwn", args.Skip(xd));
+        Assert.Contains(@"C:\a\pwn", args.Skip(xd));
+    }
+
+    [Fact]
     public void Harmless_extra_switches_are_accepted() =>
-        Assert.Empty(RobocopyArgs.SourceWritingSwitches("/MAXAGE:30 /IPG:10 /MIN:1 /A"));
+        Assert.Empty(RobocopyArgs.SourceWritingSwitches("/MAXAGE:30 /IPG:10 /MIN:1 /A /LOG+:D:\\robocopy.log"));
 
     [Fact]
     public void Root_pass_copies_root_files_and_excludes_the_parallel_folders()

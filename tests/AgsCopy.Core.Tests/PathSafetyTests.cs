@@ -89,6 +89,29 @@ public sealed class PathSafetyTests : IDisposable
     }
 
     [Fact]
+    public void Device_names_count_on_local_disks_not_on_shares()
+    {
+        Assert.Throws<UnsafeNameException>(() => SyncPath.Local(Dst, "aux.c"));
+        Assert.EndsWith("aux.c", SyncPath.Local(@"\\nas\share", "src/aux.c"));
+    }
+
+    [Fact]
+    public void Paths_below_a_folder_or_a_volume_root_pass_the_check()
+    {
+        Write(Dst, "a/b.txt", "x");
+        LinkGuard.CheckBelow(Dst, Dst); // the folder itself: nothing between
+        LinkGuard.CheckBelow(Dst, Path.Combine(Dst, "a", "b.txt"));
+        var top = Path.GetPathRoot(Dst)!;
+        LinkGuard.CheckBelow(top, Path.Combine(Dst, "a"));
+        Assert.Throws<IOException>(() => LinkGuard.CheckBelow(Dst, Outside));
+        new LinkGuard.Below(top).Check(Path.Combine(Dst, "a", "b.txt"), self: true);
+    }
+
+    [Fact]
+    public void A_refused_name_is_reported_at_once_not_retried() =>
+        Assert.False(SyncEngine.IsTransient(new UnsafeNameException("a:b", "x")));
+
+    [Fact]
     public void A_remote_path_never_climbs_out_of_its_folder()
     {
         var sftp = SftpLocation.TryParse("sftp://nas/backup")!;

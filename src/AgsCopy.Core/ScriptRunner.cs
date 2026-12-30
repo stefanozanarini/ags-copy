@@ -86,7 +86,6 @@ public static class ScriptRunner
         }
     }
 
-    /// <summary>The variables a script gets: the job, its run and, after the copy, how it went.</summary>
     /// <summary>
     /// The run's message holds names from the source (links, folders, error texts with paths), which a user who is
     /// not an administrator may choose. cmd expands %AGSCOPY_MESSAGE% before it reads the line, so "a&amp;net user ..."
@@ -95,6 +94,7 @@ public static class ScriptRunner
     public static string Plain(string? text) =>
         string.Concat((text ?? "").Select(c => c is '&' or '|' or '<' or '>' or '^' or '%' or '!' or '"' ? '_' : c < ' ' ? ' ' : c));
 
+    /// <summary>The variables a script gets: the job, its run and, after the copy, how it went.</summary>
     public static Dictionary<string, string> Variables(CopyJob job, RunRecord record, string phase, string? reportFile = null)
     {
         var env = new Dictionary<string, string>

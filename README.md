@@ -527,8 +527,8 @@ AGS-Copy.exe --run <job id>   ──┘   JSON lines, one request per connection
     the exception: they go to any share they are chosen for;
   - `%ProgramData%\AGS-Copy` made by a user before the installation (they would own it) is moved
     aside to `AGS-Copy.untrusted-<date>` and made again;
-  - extra robocopy arguments cannot hold switches that change the source or write files
-    elsewhere (`/MOV`, `/M`, `/JOB`, `/SAVE`, `/LOG`, `/UNILOG`, `/SD`, `/DD`…), and file
+  - extra robocopy arguments cannot hold switches that could change the source or which
+    folders are copied (`/MOV`, `/MOVE`, `/M`, `/JOB`, `/SD`, `/DD`, `/NOSD`, `/NODD`), and file
     exclusions cannot start with `/`;
   - an encrypted file whose header asks for an unusual number of rounds is treated as written
     with another password; a downloaded update must come from GitHub over https and match the

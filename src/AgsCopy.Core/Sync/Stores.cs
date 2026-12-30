@@ -67,7 +67,8 @@ public static class SyncPath
     /// A name from an SFTP server may hold "..\\" or "C:\\" (both legal on Linux): joined to a local folder it
     /// would point elsewhere, so such names are never used to build a local path.
     /// </summary>
-    public static string? Unsafe(string name)
+    /// <param name="devices">Device names count too: on a local disk, not on a share, where Windows does not read them as devices.</param>
+    public static string? Unsafe(string name, bool devices = true)
     {
         if (name.Length == 0) return "empty name";
         if (name is "." or "..") return "a relative folder";
@@ -75,7 +76,7 @@ public static class SyncPath
         if (name.Any(c => c < ' ')) return "a control character";
         if (name[^1] is '.' or ' ') return "a trailing dot or space";
         var dot = name.IndexOf('.');
-        if (Devices.Contains((dot < 0 ? name : name[..dot]).TrimEnd(' '))) return "a device name";
+        if (devices && Devices.Contains((dot < 0 ? name : name[..dot]).TrimEnd(' '))) return "a device name";
         return null;
     }
 
@@ -87,8 +88,9 @@ public static class SyncPath
     public static string Local(string root, string relative)
     {
         if (relative.Length == 0) return root;
+        var local = !root.StartsWith(@"\\", StringComparison.Ordinal);
         foreach (var name in relative.Split('/'))
-            if (Unsafe(name) is { } why) throw new UnsafeNameException(relative, why);
+            if (Unsafe(name, local) is { } why) throw new UnsafeNameException(relative, why);
         var path = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
         var full = Path.GetFullPath(path);
         var top = Path.GetFullPath(root);
