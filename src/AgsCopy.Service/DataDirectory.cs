@@ -20,6 +20,7 @@ public static class DataDirectory
         Directory.CreateDirectory(AppPaths.LogsDir);
         Directory.CreateDirectory(AppPaths.ReportsDir);
         Directory.CreateDirectory(AppPaths.TempDir);
+        if (!AppPaths.Portable) Directory.CreateDirectory(AppPaths.ImportDir);
         foreach (var f in Directory.EnumerateFiles(AppPaths.TempDir))
         {
             try { File.Delete(f); } catch (IOException) { }

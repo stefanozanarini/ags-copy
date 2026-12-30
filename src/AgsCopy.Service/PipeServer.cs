@@ -173,7 +173,7 @@ public sealed class PipeServer(
             case Commands.RunJob:
             {
                 var r = P<RunRequest>();
-                if (!executor.TryStart(Job(r.Id), RunTrigger.Manual, r.FullCheck))
+                if (!executor.TryStart(Job(r.Id), r.FromCommandLine ? RunTrigger.Command : RunTrigger.Manual, r.FullCheck))
                     throw new ServiceException(Loc.Tl(lang, "err.running"));
                 return null;
             }

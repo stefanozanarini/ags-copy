@@ -396,6 +396,54 @@ if ($lan) {
 Call 'api.save' @{ enabled = $false; port = 47800 } | Out-Null
 Check (-not (Call 'api.provision' @{ name = 'backup-console' } -AllowError).ok -and -not (Call 'api.settings').enabled) 'switched off by hand, the API stays off for the console'
 
+Step 'agscopy.exe: run jobs, copy at once, export and apply'
+$agscopy = "$env:ProgramFiles\AGS-Copy\agscopy.exe"
+function Cli { $out = & $agscopy @args 2>&1 | Out-String; [pscustomobject]@{ code = $LASTEXITCODE; out = $out } }
+Check ((Cli version).code -eq 0) "agscopy version: $((Cli version).out.Trim())"
+Check ([Environment]::GetEnvironmentVariable('PATH', 'Machine') -like "*$env:ProgramFiles\AGS-Copy*") 'the install folder is on the PATH'
+$list = (Cli jobs --json).out | ConvertFrom-Json
+Check (@($list | Where-Object { $_.name -eq 'e2e' }).Count -eq 1) 'agscopy jobs lists the jobs'
+$r = Cli run e2e --wait
+Check ($r.code -eq 0) "agscopy run e2e --wait: exit $($r.code) $($r.out.Trim())"
+Check ((JobStatus $job.id).lastRun.trigger -eq 'Command') 'the run is marked as started from the command line'
+Check ((Cli run 'no such job').code -eq 4) 'an unknown job is refused (exit 4)'
+Check ((Cli frobnicate).code -eq 64) 'a wrong command line (exit 64)'
+$cliDst = "$work\cli-copy"
+$r = Cli copy --source $src --dest $cliDst --name 'e2e-cli' --exclude '*.jpg'
+Check ($r.code -eq 0 -and (Text "$cliDst\a.txt") -eq (Text "$src\a.txt") -and -not (Test-Path "$cliDst\photo.jpg")) "agscopy copy: exit $($r.code), a.txt copied, photo.jpg excluded"
+$r = Cli copy --source $src --dest $cliDst --name 'e2e-cli'
+Check ($r.code -eq 0 -and (Test-Path "$cliDst\photo.jpg")) 'the same copy again updates its job'
+Check (@((Call 'jobs.list') | Where-Object { $_.name -like 'e2e-cli*' }).Count -eq 1) 'one e2e-cli job'
+$exportFile = "$work\export.agscopy"
+$r = Cli export e2e-cli e2e-encrypted -o $exportFile --password 'file password 123'
+Check ($r.code -eq 0 -and (Test-Path $exportFile)) "agscopy export: exit $($r.code)"
+$before = @(Call 'jobs.list').Count
+$r = Cli import $exportFile --password 'file password 123'
+Check ($r.code -eq 0 -and $r.out -like '*updated*e2e-cli*' -and @(Call 'jobs.list').Count -eq $before) "agscopy import applies in place: $($r.out.Trim())"
+$enc = @(Call 'jobs.list') | Where-Object { $_.name -eq 'e2e-encrypted' }
+Check ($enc.encryption.hasPassword) 'the applied job keeps its encryption password'
+
+Step 'A configuration dropped in the import folder is applied'
+$dropped = (Get-Content $exportFile -Raw | ConvertFrom-Json)
+$dropped.jobs = @($dropped.jobs | Where-Object { $_.name -eq 'e2e-cli' })
+$dropped.jobs[0].name = 'e2e-dropped'
+$dropped.jobs[0].enabled = $true
+$dropped.secrets = $null
+$importDir = "$env:ProgramData\AGS-Copy\import"
+Check (Test-Path $importDir) 'import folder created'
+$acl = (Get-Acl $importDir).Access | Where-Object { $_.FileSystemRights -match 'Write|Modify|FullControl' } | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
+Check (@($acl | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544' }).Count -eq 0) "only SYSTEM and Administrators may write there ($($acl -join ', '))"
+[IO.File]::WriteAllText("$importDir\e2e.agscopy", ($dropped | ConvertTo-Json -Depth 30))
+WaitFor { @((Call 'jobs.list') | Where-Object { $_.name -eq 'e2e-dropped' }).Count -eq 1 } 120 'the dropped configuration' | Out-Null
+$d = (Call 'jobs.list') | Where-Object { $_.name -eq 'e2e-dropped' }
+Check ($d.enabled) 'the dropped job is enabled as in the file'
+WaitFor { -not (Test-Path "$importDir\e2e.agscopy") } 30 'the file moved away' | Out-Null
+$result = Get-ChildItem "$importDir\done" -Filter '*e2e.agscopy.result.json' | Select-Object -First 1
+Check ($result -and ((Get-Content $result.FullName -Raw | ConvertFrom-Json).ok)) 'the outcome is written next to it in import\done'
+[IO.File]::WriteAllText("$importDir\e2e.agscopy", ($dropped | ConvertTo-Json -Depth 30))
+WaitFor { -not (Test-Path "$importDir\e2e.agscopy") } 120 'the same file again' | Out-Null
+Check (@((Call 'jobs.list') | Where-Object { $_.name -like 'e2e-dropped*' }).Count -eq 1) 'the same configuration again changes nothing'
+
 Step 'The configuration window shows every page and window'
 $selftestLog = "$work\selftest.log"
 $gui = Start-Process "$env:ProgramFiles\AGS-Copy\AGS-Copy.exe" -ArgumentList "--selftest `"$selftestLog`"" -PassThru
@@ -449,6 +497,26 @@ $cut = $runs | Where-Object { $_.trigger -eq 'Manual' } | Select-Object -First 1
 Check ($resumed.outcome -eq 'Success') "resumed run: $($resumed.outcome): $($resumed.message)"
 Check ($cut.outcome -eq 'Failed' -and $cut.message -like '*watchdog*') "interrupted run recorded: $($cut.message)"
 Check ((Get-ChildItem $slowCopy -Recurse -File).Count -eq 30000) 'every file copied by the resumed run'
+
+Step 'Installer properties: configuration file, its password, no tray'
+$configFile = "$work\msi-config.agscopy"
+$msiConfig = (Get-Content $exportFile -Raw | ConvertFrom-Json)
+$msiConfig.jobs = @($msiConfig.jobs | Where-Object { $_.name -eq 'e2e-encrypted' })
+$msiConfig.jobs[0].name = 'e2e-msi'
+[IO.File]::WriteAllText($configFile, ($msiConfig | ConvertTo-Json -Depth 30))
+$p = Start-Process msiexec.exe -ArgumentList "/i `"$((Resolve-Path $Msi).Path)`" /qn REINSTALL=ALL REINSTALLMODE=omus CONFIG=`"$configFile`" CONFIGPASSWORD=`"file password 123`" TRAY=0 /l*v `"$env:TEMP\agscopy-reinstall.log`"" -Wait -PassThru
+Check ($p.ExitCode -eq 0) "msiexec with CONFIG, CONFIGPASSWORD and TRAY=0: exit code $($p.ExitCode)"
+Check (-not (Select-String -Path "$env:TEMP\agscopy-reinstall.log" -Pattern 'file password 123' -Quiet)) 'the password is not in the installer log'
+Check (-not (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'AGS-Copy' -ErrorAction SilentlyContinue)) 'no tray at logon with TRAY=0'
+Restart-Service 'AGS-Copy'
+WaitFor { Call 'status' } 60 'the service pipe' | Out-Null
+WaitFor { @((Call 'jobs.list') | Where-Object { $_.name -eq 'e2e-msi' }).Count -eq 1 } 120 'the job of the installer configuration' | Out-Null
+$m = (Call 'jobs.list') | Where-Object { $_.name -eq 'e2e-msi' }
+Check ($m.encryption.hasPassword) 'applied with the passwords the file password opened'
+$setup = Get-ItemProperty 'HKLM:\SOFTWARE\AGS-Copy\Setup'
+Check ($setup.ConfigFile -eq $configFile -and -not $setup.ConfigPassword -and $setup.Tray -eq '0') 'the password left the registry; file and tray choice kept'
+$keyAcl = (Get-Acl 'HKLM:\SOFTWARE\AGS-Copy\Setup').Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
+Check (@($keyAcl | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544' }).Count -eq 0) "the Setup key is for SYSTEM and Administrators only ($($keyAcl -join ', '))"
 
 Step 'Uninstall'
 $p = Start-Process msiexec.exe -ArgumentList "/x `"$((Resolve-Path $Msi).Path)`" /qn" -Wait -PassThru

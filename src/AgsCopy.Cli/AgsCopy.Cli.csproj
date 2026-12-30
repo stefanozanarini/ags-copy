@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>AgsCopy.Cli</RootNamespace>
+    <!-- agscopy.exe, next to AGS-Copy.exe and the service, on the PATH. -->
+    <AssemblyName>agscopy</AssemblyName>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <ApplicationIcon>..\AgsCopy.App\AGS-Copy.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgsCopy.Core\AgsCopy.Core.csproj" />
+  </ItemGroup>
+
+</Project>

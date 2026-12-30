@@ -300,6 +300,43 @@ Italian (default) and English.
   $answer = $r.ReadLine() | ConvertFrom-Json   # {ok, error, payload:{url, port, secret, error}}
   $pipe.Dispose()
   ```
+- **Unattended installations and the command line**, for a GPO or an RMM agent (Tempra RMM):
+  - *Install*: `msiexec /i AGS-Copy-x.y.z.msi /qn CONFIG="\\server\share\jobs.agscopy" CONFIGPASSWORD="..." TRAY=0`.
+    `CONFIG` is an export of jobs (*Export…*, or `agscopy export`): the service applies it at every
+    start and every hour, so changing the file on the share changes every computer (read with the
+    computer's account: *Domain Computers* need read access). `CONFIGPASSWORD` opens the passwords
+    sealed in it; the installer hides it from its log and leaves it in a registry key only SYSTEM
+    and Administrators read, from which the service takes it (DPAPI) and deletes it. `TRAY=0`
+    installs no tray icon, and later upgrades remember it. Both are kept across upgrades.
+  - *Import folder*: an `.agscopy` file dropped in `%ProgramData%\AGS-Copy\import` (GPO
+    preferences, an RMM copying a file) is applied within seconds and moved to `import\done`, next
+    to its outcome (`.result.json`). A `name.agscopy.password` next to it gives its password and is
+    deleted. Only SYSTEM and Administrators may write in the folder: the jobs' scripts run as SYSTEM.
+  - Applied configurations **update the jobs with the same name** in place (history, destination
+    index and versions are kept) and add the others; jobs keep the enabled state they have in the
+    file; passwords the file does not carry stay as they are on the computer. The same
+    configuration applied again changes nothing. Jobs the configuration does not name are left alone.
+  - *`agscopy.exe`* (on the PATH) talks to the service as the window does; what changes something
+    takes an administrator or SYSTEM. The exit code of a run is its outcome: 0 success, 1 warning,
+    2 failed, 3 cancelled; 4 refused (no such job, already running, not an administrator), 5 no
+    service, 64 wrong command line. Runs started this way show *Command line* as their trigger.
+
+    ```
+    agscopy jobs [--json]
+    agscopy status [<job>] [--json]
+    agscopy run <job> [--wait] [--full-check] [--timeout <minutes>] [--json]
+    agscopy stop <job>
+    agscopy history <job> [--limit <n>] [--json]
+    agscopy copy --source <path> --dest <path> [--name <name>] [--mirror] [--compress]
+                 [--versions <days>] [--no-vss] [--exclude <pattern>]... [--exclude-dir <name>]...
+                 [--source-account <name>] [--dest-account <name>] [--no-wait] [--json]
+    agscopy import <file|-> [--password <p> | --password-env <var> | --password-file <file>] [--new]
+    agscopy export [<job>...] [-o <file>] [--password <p> | --password-env <var> | --password-file <file>]
+    ```
+
+    `copy` copies at once without a job set up beforehand: the copy is kept as a job (named after
+    the paths, or `--name`), so the next one with the same name compares against its index and
+    shows in the history. `import --new` adds the jobs as new ones, switched off, as the window does.
 - **Progress bar** in the job list while a job runs: percentage, bytes and files done out of the
   total, and an estimate of the time left. Robocopy jobs start copying at once, without listing the
   whole tree first: the bar shows the bytes and files copied so far, and a percentage only when

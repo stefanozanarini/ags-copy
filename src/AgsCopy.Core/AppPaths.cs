@@ -34,6 +34,9 @@ public static class AppPaths
     public static string NetworkAccountsFile => Path.Combine(DataDir, "network-accounts.json");
     public static string ApiKeysFile => Path.Combine(DataDir, "api-keys.json");
     public static string HistoryDir => Path.Combine(DataDir, "history");
+
+    /// <summary>Configurations (.agscopy) dropped here by a GPO or an RMM are applied by the service (<c>ConfigImporter</c>).</summary>
+    public static string ImportDir => Path.Combine(DataDir, "import");
     public static string LogsDir => Path.Combine(DataDir, "logs");
     public static string TempDir => Path.Combine(DataDir, "temp");
 

@@ -98,7 +98,7 @@ public sealed class NetworkAccounts
     /// An account of an imported job: the same one when it is already here (same id, or same name and user), given
     /// the imported password if it had none; otherwise a new one, without password when none came with the file.
     /// </summary>
-    public string Adopt(NetworkAccount imported, string? password)
+    public string Adopt(NetworkAccount imported, string? password, bool replacePassword = false)
     {
         lock (_lock)
         {
@@ -107,7 +107,8 @@ public sealed class NetworkAccounts
                     && a.Name.Equals(imported.Name, StringComparison.CurrentCultureIgnoreCase));
             if (same != null)
             {
-                if (same.ProtectedPassword == null && !string.IsNullOrEmpty(password))
+                if (!string.IsNullOrEmpty(password) && (same.ProtectedPassword == null
+                    || replacePassword && CredentialProtector.Unprotect(same.ProtectedPassword) != password))
                 {
                     same.ProtectedPassword = CredentialProtector.Protect(password);
                     same.ChangedUtc = DateTime.UtcNow;

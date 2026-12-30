@@ -3,6 +3,13 @@
     wix build installer/AgsCopy.wxs -arch x64 -ext WixToolset.Util.wixext
         -d Version=x.y.z -bindpath pub=publish/AGS-Copy -o AGS-Copy-x.y.z.msi
   Silent install:  msiexec /i AGS-Copy-x.y.z.msi /qn
+  Unattended, configured from a file (GPO, RMM):
+      msiexec /i AGS-Copy-x.y.z.msi /qn CONFIG="\\server\share\jobs.agscopy" CONFIGPASSWORD="..." TRAY=0
+    CONFIG          an export of jobs (.agscopy), applied by the service at every start and every hour:
+                    jobs with the same name are updated. Kept across upgrades.
+    CONFIGPASSWORD  the password the file's passwords were sealed with; the service takes it from the
+                    registry (SYSTEM and Administrators only) and deletes it there.
+    TRAY=0          no tray icon at logon; remembered by later upgrades (TRAY=1 brings it back).
   Jobs, credentials and history in %ProgramData%\AGS-Copy are not part of the package:
   an upgrade or a removal leaves them in place.
 -->
@@ -18,6 +25,15 @@
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/stefanozanarini/ags-copy" />
 
+    <!-- Unattended installations: see the top of this file. -->
+    <Property Id="CONFIG" Secure="yes" />
+    <Property Id="CONFIGPASSWORD" Secure="yes" Hidden="yes" />
+    <Property Id="TRAY" Secure="yes" />
+    <Property Id="SAVEDTRAY">
+      <RegistrySearch Id="SavedTray" Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup" Name="Tray" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="TRAY" Value="[SAVEDTRAY]" After="AppSearch" Sequence="both" Condition="NOT TRAY AND SAVEDTRAY" />
+
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="AGS-Copy" />
     </StandardDirectory>
@@ -25,7 +41,7 @@
     <ComponentGroup Id="Payload" Directory="INSTALLFOLDER">
       <Component Id="Service">
         <File Id="ServiceExe" Source="!(bindpath.pub)\AgsCopy.Service.exe" KeyPath="yes" />
-        <ServiceInstall Name="AGS-Copy" DisplayName="AGS-Copy" Description="Scheduled copies and backups with robocopy."
+        <ServiceInstall Name="AGS-Copy" DisplayName="AGS-Copy" Description="Scheduled copies and backups."
                         Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Vital="yes">
           <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart"
                               RestartServiceDelayInSeconds="60" ResetPeriodInDays="1" />
@@ -49,9 +65,35 @@
         <File Id="GuiExe" Source="!(bindpath.pub)\AGS-Copy.exe" KeyPath="yes">
           <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="AGS-Copy" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
         </File>
-        <!-- Tray icon at every logon, for every user. -->
+        <!-- agscopy.exe at every prompt. -->
+        <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
+      </Component>
+
+      <Component Id="Cli">
+        <File Id="CliExe" Source="!(bindpath.pub)\agscopy.exe" KeyPath="yes" />
+      </Component>
+
+      <!-- Tray icon at every logon, for every user, unless TRAY=0. -->
+      <Component Id="Tray" Transitive="yes" Condition="TRAY &lt;&gt; &quot;0&quot;">
         <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="AGS-Copy"
-                       Type="string" Value="&quot;[INSTALLFOLDER]AGS-Copy.exe&quot; --tray" />
+                       Type="string" Value="&quot;[INSTALLFOLDER]AGS-Copy.exe&quot; --tray" KeyPath="yes" />
+      </Component>
+
+      <!-- What the unattended properties leave for the service. Permanent: an upgrade without them keeps them. -->
+      <Component Id="SetupKey" Permanent="yes">
+        <RegistryKey Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup">
+          <PermissionEx Sddl="D:PAI(A;CI;KA;;;SY)(A;CI;KA;;;BA)" />
+          <RegistryValue Name="Installed" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+        </RegistryKey>
+      </Component>
+      <Component Id="SetupConfig" Permanent="yes" Transitive="yes" Condition="CONFIG">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup" Name="ConfigFile" Type="string" Value="[CONFIG]" KeyPath="yes" />
+      </Component>
+      <Component Id="SetupPassword" Permanent="yes" Transitive="yes" Condition="CONFIGPASSWORD">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup" Name="ConfigPassword" Type="string" Value="[CONFIGPASSWORD]" KeyPath="yes" />
+      </Component>
+      <Component Id="SetupTray" Permanent="yes" Transitive="yes" Condition="TRAY">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup" Name="Tray" Type="string" Value="[TRAY]" KeyPath="yes" />
       </Component>
 
       <!-- Creates the Microsoft 365 app registration in a customer's tenant (run by its administrator). -->
@@ -64,6 +106,7 @@
         <Exclude Files="!(bindpath.pub)\AgsCopy.Service.exe" />
         <Exclude Files="!(bindpath.pub)\AGS-Copy.exe" />
         <Exclude Files="!(bindpath.pub)\AgsCopy.Watchdog.exe" />
+        <Exclude Files="!(bindpath.pub)\agscopy.exe" />
         <Exclude Files="!(bindpath.pub)\*.ps1" />
       </Files>
     </ComponentGroup>

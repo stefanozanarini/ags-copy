@@ -12,7 +12,7 @@ if (-not $Version) { $Version = ([xml](Get-Content Directory.Build.props)).Proje
 # Absolute: WiX resolves relative bind paths of <Files> from the .wxs folder.
 $pub = Join-Path $root 'publish\AGS-Copy'
 if (Test-Path $pub) { Remove-Item -Recurse -Force $pub }
-foreach ($p in 'src\AgsCopy.Service', 'src\AgsCopy.Watchdog', 'src\AgsCopy.App') {
+foreach ($p in 'src\AgsCopy.Service', 'src\AgsCopy.Watchdog', 'src\AgsCopy.App', 'src\AgsCopy.Cli') {
     dotnet publish $p -c Release -r win-x64 --self-contained -p:Version=$Version -o $pub
     if ($LASTEXITCODE) { throw "dotnet publish $p failed" }
 }

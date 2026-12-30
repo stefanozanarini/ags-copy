@@ -32,6 +32,13 @@ public sealed class JobImportRequest
 
     /// <summary>Only read the file and say what it would add.</summary>
     public bool Preview { get; set; }
+
+    /// <summary>
+    /// For configurations pushed to computers (MSI property, import folder, command line): a job with the same name
+    /// is updated in place, keeping its history, index and versions, and the passwords the file does not carry;
+    /// jobs keep the enabled state they have in the file. Without it, jobs are added as new ones, switched off.
+    /// </summary>
+    public bool Apply { get; set; }
 }
 
 public sealed class JobImportResponse
@@ -50,6 +57,9 @@ public sealed class JobImportResponse
 
 public sealed class JobImportItem
 {
+    /// <summary>With <see cref="JobImportRequest.Apply"/>: a job of this computer was updated rather than added.</summary>
+    public bool Updated { get; set; }
+
     /// <summary>The id the job got here (after the import).</summary>
     public Guid Id { get; set; }
     public string Name { get; set; } = "";

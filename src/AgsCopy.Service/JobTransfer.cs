@@ -106,18 +106,24 @@ public sealed class JobTransfer(JobStore store, NetworkAccounts network, M365Acc
         var m365Accounts = m365.List().Select(a => a.Id).ToHashSet();
         var accountMap = new Dictionary<string, string>();
 
+        var current = store.All();
         foreach (var imported in file.Jobs)
         {
             var job = Json.Clone(imported);
             var oldId = job.Id;
-            job.Id = Guid.NewGuid();
-            job.Enabled = false;
-            var name = job.Name;
-            for (var n = 2; names.Contains(name); n++) name = $"{job.Name} ({n})";
-            job.Name = name;
-            names.Add(name);
+            var existing = req.Apply ? current.FirstOrDefault(j => j.Name.Equals(job.Name, StringComparison.CurrentCultureIgnoreCase)) : null;
+            job.Id = existing?.Id ?? Guid.NewGuid();
+            if (!req.Apply)
+            {
+                job.Enabled = false;
+                var name = job.Name;
+                for (var n = 2; names.Contains(name); n++) name = $"{job.Name} ({n})";
+                job.Name = name;
+                names.Add(name);
+            }
             var item = new JobImportItem
             {
+                Updated = existing != null,
                 Id = job.Id,
                 Name = job.Name,
                 Source = job.SourceSummary,
@@ -126,7 +132,7 @@ public sealed class JobTransfer(JobStore store, NetworkAccounts network, M365Acc
                 ScriptAfter = NullIfBlank(job.Scripts.After),
             };
 
-            void Endpoint(JobEndpoint e, string key)
+            void Endpoint(JobEndpoint e, string key, JobEndpoint? stored)
             {
                 if (e.IsNetwork && !string.IsNullOrEmpty(e.Account))
                 {
@@ -141,7 +147,7 @@ public sealed class JobTransfer(JobStore store, NetworkAccounts network, M365Acc
                     if (password == null) item.ToDo.Add(Loc.Fl(lang, "import.todo.netpassword", account.Label));
                     if (!req.Preview)
                     {
-                        if (!accountMap.TryGetValue(account.Id, out var id)) accountMap[account.Id] = id = network.Adopt(account, password);
+                        if (!accountMap.TryGetValue(account.Id, out var id)) accountMap[account.Id] = id = network.Adopt(account, password, req.Apply);
                         e.Account = id;
                     }
                     e.Credential = null;
@@ -156,15 +162,27 @@ public sealed class JobTransfer(JobStore store, NetworkAccounts network, M365Acc
                 var secret = secrets?.Endpoints.GetValueOrDefault(key);
                 if (secret?.Password is { } p) c.ProtectedPassword = CredentialProtector.Protect(p);
                 if (secret?.PrivateKey is { } k) c.ProtectedPrivateKey = CredentialProtector.Protect(k);
+                // Applied again without passwords: what this computer already has for the same user stays.
+                if (secret == null && stored?.Credential is { } had && string.Equals(had.UserName, c.UserName, StringComparison.OrdinalIgnoreCase))
+                {
+                    c.ProtectedPassword = had.ProtectedPassword;
+                    c.ProtectedPrivateKey = had.ProtectedPrivateKey;
+                }
                 if (c.ProtectedPassword == null && c.ProtectedPrivateKey == null && e.IsRemote)
                     item.ToDo.Add(Loc.Fl(lang, "import.todo.password", c.UserName, e.Label));
             }
-            for (var i = 0; i < job.Sources.Count; i++) Endpoint(job.Sources[i], ExportSecrets.EndpointKey(oldId, true, i));
-            for (var i = 0; i < job.Destinations.Count; i++) Endpoint(job.Destinations[i], ExportSecrets.EndpointKey(oldId, false, i));
+            for (var i = 0; i < job.Sources.Count; i++) Endpoint(job.Sources[i], ExportSecrets.EndpointKey(oldId, true, i), JobExecutor.StoredSource(existing, job.Sources[i], i));
+            for (var i = 0; i < job.Destinations.Count; i++) Endpoint(job.Destinations[i], ExportSecrets.EndpointKey(oldId, false, i), JobExecutor.StoredDestination(existing, job.Destinations[i], i));
 
             if (job.Encryption is { } enc)
             {
                 var passwords = secrets?.Encryption.GetValueOrDefault(oldId.ToString("N")) ?? [];
+                // Applied again without passwords: the job keeps its own (and those it had before).
+                if (passwords.Count == 0 && existing?.Encryption is { ProtectedPassword: not null } own)
+                    passwords = [CredentialProtector.Unprotect(own.ProtectedPassword), .. EncryptionKeys.PreviousPasswords(own)];
+                else if (passwords.Count > 0 && existing?.Encryption is { ProtectedPassword: not null } replaced)
+                    // A new password in the file: the files written with the old ones must stay readable.
+                    passwords = [.. passwords, .. new[] { CredentialProtector.Unprotect(replaced.ProtectedPassword) }.Concat(EncryptionKeys.PreviousPasswords(replaced)).Where(p => !passwords.Contains(p))];
                 enc.Password = null;
                 enc.HasPassword = false;
                 enc.ProtectedPassword = passwords.Count > 0 ? CredentialProtector.Protect(passwords[0]) : null;
@@ -179,7 +197,8 @@ public sealed class JobTransfer(JobStore store, NetworkAccounts network, M365Acc
 
             if (!req.Preview)
             {
-                store.Add(job);
+                if (req.Apply) store.Put(job);
+                else store.Add(job);
                 try
                 {
                     foreach (var error in JobValidator.Validate(network.Apply(job, lang), lang).Concat(m365.Check(job, lang)))

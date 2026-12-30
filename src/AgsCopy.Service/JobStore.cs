@@ -95,6 +95,23 @@ public sealed class JobStore
         Changed?.Invoke(job.Id);
     }
 
+    /// <summary>A job as it is (passwords already protected) in place of the one with its id, or added.</summary>
+    public void Put(CopyJob job)
+    {
+        lock (_lock)
+        {
+            job = Json.Clone(job);
+            var existing = _jobs.FirstOrDefault(j => j.Id == job.Id);
+            job.CreatedUtc = existing?.CreatedUtc ?? DateTime.UtcNow;
+            job.ModifiedUtc = DateTime.UtcNow;
+            if (existing != null) _jobs[_jobs.IndexOf(existing)] = job;
+            else _jobs.Add(job);
+            Persist();
+        }
+        _log.LogInformation("Job {Name} ({Id}) applied from a configuration", job.Name, job.Id);
+        Changed?.Invoke(job.Id);
+    }
+
     public bool Delete(Guid id)
     {
         bool removed;

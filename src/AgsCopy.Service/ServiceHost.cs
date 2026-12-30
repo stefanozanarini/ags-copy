@@ -35,6 +35,7 @@ public static class ServiceHost
         builder.Services.AddHostedService(sp => sp.GetRequiredService<Scheduler>());
         builder.Services.AddHostedService<PipeServer>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<ApiServer>());
+        if (windowsService) builder.Services.AddHostedService<ConfigImporter>();
         return builder.Build();
     }
 }

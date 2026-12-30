@@ -22,6 +22,8 @@ public enum RunTrigger
     Verify,
     /// <summary>Started by another program through the API.</summary>
     Api,
+    /// <summary>agscopy.exe, from a prompt, a script or an RMM agent.</summary>
+    Command,
 }
 
 public sealed class RunRecord

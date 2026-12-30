@@ -18,6 +18,15 @@ public sealed class ServiceSettings
 
     public int ApiPort { get; set; } = DefaultApiPort;
 
+    /// <summary>
+    /// The password of the configurations pushed to this computer (MSI property CONFIGPASSWORD), DPAPI-protected:
+    /// taken from the registry, where the installer leaves it, at the first start.
+    /// </summary>
+    public string? ConfigPassword { get; set; }
+
+    /// <summary>SHA-256 of the last configuration applied from each place, so the same one is not applied again.</summary>
+    public Dictionary<string, string> AppliedConfigs { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     public const int DefaultApiPort = 47800;
 
     public static ServiceSettings Load()

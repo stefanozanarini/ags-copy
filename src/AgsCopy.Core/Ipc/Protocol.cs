@@ -92,6 +92,8 @@ public sealed class RunRequest
     public Guid Id { get; set; }
     /// <summary>The copy engine reads the whole destination rather than its saved list of it.</summary>
     public bool FullCheck { get; set; }
+    /// <summary>Started by agscopy.exe: the run's trigger says so.</summary>
+    public bool FromCommandLine { get; set; }
 }
 
 public sealed class BoolRequest

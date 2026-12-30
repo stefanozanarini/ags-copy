@@ -609,6 +609,7 @@ public static partial class Loc
         ["trigger.Resumed"] = "Ripreso dopo un crash",
         ["trigger.Verify"] = "Verifica archivio",
         ["trigger.Api"] = "Da API",
+        ["trigger.Command"] = "Da riga di comando",
 
         // Editor
         ["editor.title"] = "Job",
@@ -1413,6 +1414,7 @@ public static partial class Loc
         ["trigger.Resumed"] = "Resumed after a crash",
         ["trigger.Verify"] = "Archive check",
         ["trigger.Api"] = "API",
+        ["trigger.Command"] = "Command line",
 
         ["editor.title"] = "Job",
         ["editor.title.new"] = "New job",
