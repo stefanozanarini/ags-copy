@@ -324,7 +324,17 @@ public static class InstallerPassword
         try
         {
             using var hklm = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64);
-            using var key = hklm.CreateSubKey(@"SOFTWARE\AGS-Copy\Setup", writable: true);
+            // SYSTEM and Administrators only, set here before the password goes in: the installer's own permissions
+            // on the key are not applied when the key already exists, and it would then inherit Users' read access.
+            var security = new System.Security.AccessControl.RegistrySecurity();
+            security.SetAccessRuleProtection(true, false);
+            foreach (var sid in new[] { System.Security.Principal.WellKnownSidType.LocalSystemSid, System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid })
+                security.AddAccessRule(new System.Security.AccessControl.RegistryAccessRule(
+                    new System.Security.Principal.SecurityIdentifier(sid, null), System.Security.AccessControl.RegistryRights.FullControl,
+                    System.Security.AccessControl.InheritanceFlags.ContainerInherit, System.Security.AccessControl.PropagationFlags.None,
+                    System.Security.AccessControl.AccessControlType.Allow));
+            using var key = hklm.CreateSubKey(@"SOFTWARE\AGS-Copy\Setup", Microsoft.Win32.RegistryKeyPermissionCheck.ReadWriteSubTree, security);
+            key.SetAccessControl(security);
             key.SetValue("ConfigPassword", password, Microsoft.Win32.RegistryValueKind.String);
             return Program.Success;
         }
