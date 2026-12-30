@@ -81,7 +81,7 @@
 
       <!-- What the unattended properties leave for the service. Permanent: an upgrade without them keeps them. -->
       <Component Id="SetupKey" Permanent="yes">
-        <RegistryKey Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup">
+        <RegistryKey Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup" ForceCreateOnInstall="yes">
           <PermissionEx Sddl="D:PAI(A;CI;KA;;;SY)(A;CI;KA;;;BA)" />
           <RegistryValue Name="Installed" Type="string" Value="[ProductVersion]" KeyPath="yes" />
         </RegistryKey>
