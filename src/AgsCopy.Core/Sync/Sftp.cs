@@ -134,6 +134,14 @@ public sealed class SftpStore(SftpClient client, SftpLocation location) : ITarge
 
     public Stream Create(string relative) => client.Create(Remote(relative));
 
+    public Stream? OpenAppend(string relative, out long length)
+    {
+        length = 0;
+        if (!client.Exists(Remote(relative))) return null;
+        length = client.GetAttributes(Remote(relative)).Size;
+        return client.Open(Remote(relative), FileMode.Append, FileAccess.Write);
+    }
+
     public void Replace(string from, string to)
     {
         try

@@ -4,6 +4,7 @@ using ManagementException = System.Management.ManagementException;
 using System.Diagnostics;
 using System.Text;
 using AgsCopy.Core;
+using AgsCopy.Core.Addons;
 using AgsCopy.Core.Credentials;
 using AgsCopy.Core.Ipc;
 using AgsCopy.Core.Models;
@@ -165,7 +166,7 @@ public sealed class RunningJob
 
 /// <summary>Runs, previews and checks jobs.</summary>
 public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStore reports, ServiceSettings settings, M365Accounts m365, NetworkAccounts network,
-    ILogger<JobExecutor> log) : IHostedService
+    VmMounts vmMounts, Addons addons, ILogger<JobExecutor> log) : IHostedService
 {
     private const int MaxExtraEntriesCounted = 200_000;
     private const long MaxLogBytes = 4 * 1024 * 1024;
@@ -211,6 +212,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             log.LogError(e, "Credentials of the jobs not moved to network accounts");
         }
         ShadowCopy.CleanupLeftovers(log);
+        // Add-ons this computer had before an upgrade come back in the background: no start waits for a download.
+        _ = Task.Run(() => addons.RestoreWantedAsync(CancellationToken.None));
         lock (_interruptionsLock)
         {
             try
@@ -322,6 +325,12 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             }
             rj.SetPhase("activity.phase.connect");
             leases.AddRange(await ConnectWaitingAsync(job, rj, notes, lang, ct));
+            if (job.Sources.Count > 0 && job.Sources[0].IsAzureVm)
+            {
+                rj.SetPhase(null);
+                await Task.Run(() => BackupAzureVm(job, rj, Path.Combine(logDir, $"{stamp}-vm.part"), parts, notes, lang, ct), ct);
+                return;
+            }
             if (record.Trigger == RunTrigger.Verify)
             {
                 rj.SetPhase(null);
@@ -617,6 +626,9 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         public bool Engine { get; set; }
         public Func<ISourceStore>? OpenSource { get; set; }
         public Func<ITargetStore>? OpenTarget { get; set; }
+
+        /// <summary>The run's patience with a line that drops, set once the engine's log is open; none before (planning, checks).</summary>
+        public LinePolicy Line { get; set; } = LinePolicy.None;
         public int Threads { get; set; }
         /// <summary>Folders the engine reads at the same time.</summary>
         public int Walkers { get; set; }
@@ -725,8 +737,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         if (UsesEngine(part, dst, lang, out var engineNote))
         {
             notes.Add(label + engineNote);
-            run.OpenSource = SourceOpener(runJob, null, run.Src, lang, links);
-            run.OpenTarget = TargetOpener(part, null, dst, lang);
+            run.OpenSource = SourceOpener(runJob, null, run.Src, lang, links, () => run.Line);
+            run.OpenTarget = TargetOpener(part, null, dst, lang, () => run.Line);
             var threads = part.Options.Threads;
             if (part.Options.AutoTune) threads = AutoTune.Compute(await ResourceProbe.MeasureAsync(ct), true, 1).Threads;
             // Each worker holds its own connection: servers limit sessions, and disks seek.
@@ -1047,19 +1059,20 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     }
 
     /// <param name="links">Links below a share source (DFS links, junctions), each read through its own path.</param>
-    private Func<ISourceStore> SourceOpener(CopyJob job, CopyJob? stored, string src, string? lang, IReadOnlyList<LinkedFolder>? links = null)
+    /// <param name="line">The run's patience with a line that drops, for Microsoft 365 calls (SFTP connections are opened again by the engine).</param>
+    private Func<ISourceStore> SourceOpener(CopyJob job, CopyJob? stored, string src, string? lang, IReadOnlyList<LinkedFolder>? links = null, Func<LinePolicy>? line = null)
     {
         // Like robocopy without /XJ, the engine then goes through junctions and symbolic links.
         var follow = !job.Options.SkipJunctions;
         return job.Source.IsSftp ? () => Sftp.Open(job.Source, stored?.Source, lang)
-            : job.Source.IsM365 ? () => m365.OpenSource(job.Source, lang)
+            : job.Source.IsM365 ? () => m365.OpenSource(job.Source, lang, line?.Invoke())
             : links is { Count: > 0 } ? () => new MountedSource(new LocalSource(src, follow, true), links.ToDictionary(l => l.Relative, l => (ISourceStore)new LocalSource(l.Path, follow, true)))
             : () => new LocalSource(src, follow, true);
     }
 
-    private Func<ITargetStore> TargetOpener(CopyJob job, CopyJob? stored, string dst, string? lang) =>
+    private Func<ITargetStore> TargetOpener(CopyJob job, CopyJob? stored, string dst, string? lang, Func<LinePolicy>? line = null) =>
         job.Destination.IsSftp ? () => Sftp.Open(job.Destination, stored?.Destination, lang)
-        : job.Destination.IsM365 ? () => m365.OpenTarget(job.Destination, lang)
+        : job.Destination.IsM365 ? () => m365.OpenTarget(job.Destination, lang, line?.Invoke())
         : () => new LocalTarget(dst);
 
     /// <summary>
@@ -1112,6 +1125,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             if (line.Split('\t') is [_, _, var path, ..])
                 lock (activity) activity.Current = path;
         }
+        run.Line = LinePolicy.ForJob(job.Options.LineOutageMinutes, ct, Log);
 
         // Room first: expired versions go before anything is copied.
         if (job.Options.KeepVersions)
@@ -1155,6 +1169,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
                 Retries = job.Options.Retries,
                 RetryWaitSeconds = job.Options.RetryWaitSeconds,
                 ExtrasFirst = job.Options.DeleteExtrasFirst && !job.Options.KeepVersions,
+                Line = run.Line,
+                Throttle = new Throttle(job.Options.BandwidthMbps),
             }, counter, Log, ct);
         }
         finally
@@ -1672,6 +1688,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         stored = stored == null ? null : network.Apply(stored, lang);
         if (req.Endpoint.IsSftp) return TestSftp(req, stored, lang);
         if (req.Endpoint.IsM365) return m365.Test(req, lang);
+        if (req.Endpoint.IsAzureVm) return m365.TestAzureVm(addons.RequireVm(lang), req, lang);
         var path = PathUtil.NormalizeDir(req.Endpoint.Path);
         if (!PathUtil.IsAbsolute(path))
             return new PathTestResult { Message = Loc.Tl(lang, req.IsDestination ? "val.destination" : "val.source") };
@@ -1817,6 +1834,70 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         record.ExitCode = damaged > 0 || all.Errors.Count > 0 ? 8 : 0;
         record.Outcome = damaged > 0 || all.Errors.Count > 0 ? RunOutcome.Warning : RunOutcome.Success;
         return all;
+    }
+
+    /// <summary>
+    /// An Azure VM's disks into the destination as .vhd files, from snapshots, by the VM add-on (<see cref="Addons"/>).
+    /// "Run now with a full check" starts a new week, which checks every block of the copy.
+    /// </summary>
+    private void BackupAzureVm(CopyJob job, RunningJob rj, string partFile, List<(string Label, string Command, string File)> parts,
+        List<string> notes, string? lang, CancellationToken ct)
+    {
+        var record = rj.Record;
+        var culture = Loc.CultureOf(lang);
+        var location = AzureVmLocation.TryParse(job.Sources[0].Path) ?? throw new ServiceException(Loc.Tl(lang, "val.source"));
+        var dst = PathUtil.NormalizeDir(job.Destinations[0].Path);
+        if (vmMounts.IsMounted(job.Id)) throw new ServiceException(Loc.Tl(lang, "err.vm.mounted"));
+        var addon = addons.RequireVm(lang);
+        var armToken = m365.ArmToken(job.Sources[0].Account, lang);
+        parts.Add(("vm", Loc.Fl(lang, "run.azvm.cmd", location.Describe(), addon.Folder(dst, location)), partFile));
+        using var writer = new StreamWriter(partFile, false, new UTF8Encoding(true));
+        void Log(string line)
+        {
+            lock (writer) writer.WriteLine($"{DateTime.Now:HH:mm:ss}  {line}");
+            rj.Line(line);
+        }
+
+        var counter = new ProgressCounter(dst);
+        lock (rj.Counters) rj.Counters.Add(counter);
+        var threads = Math.Clamp(job.Options.Threads, 1, 16);
+        var activity = rj.AddProcess("vm", location.Describe(), dst, counter);
+        activity.Threads = threads;
+        activity.State = ProcessState.Copying;
+        activity.StartedUtc = DateTime.UtcNow;
+        try
+        {
+            var r = addon.Backup(new VmBackupRequest
+            {
+                Vm = location,
+                Destination = dst,
+                JobTag = job.Id.ToString("N"),
+                ArmToken = armToken,
+                RetentionDays = job.Options.VersionRetentionDays,
+                Threads = threads,
+                NewWeekNow = rj.FullCheck,
+                Schedule = job.Vm,
+                LineOutageMinutes = job.Options.LineOutageMinutes,
+                BandwidthMbps = job.Options.BandwidthMbps,
+                Log = Log,
+                Progress = n => counter.AddFile(n),
+            }, ct);
+            Log($"{r.Kind}: {r.BytesChanged} bytes written, {r.BytesDownloaded} downloaded, {r.BlocksRepaired} blocks repaired, {r.WeeksRemoved} weeks removed");
+            record.BytesCopied = r.BytesChanged;
+            notes.Add(Loc.Fl(lang, "run.azvm." + r.Kind, Fmt.Bytes(r.BytesChanged, culture), Fmt.Bytes(r.BytesDownloaded, culture)));
+            if (r.WeeksRemoved > 0) notes.Add(Loc.Fl(lang, "run.azvm.pruned", r.WeeksRemoved, job.Options.VersionRetentionDays));
+            notes.AddRange(r.Notes);
+            record.ExitCode = r.BlocksRepaired > 0 ? 1 : 0;
+            record.Outcome = r.BlocksRepaired > 0 || r.Notes.Count > 0 ? RunOutcome.Warning : RunOutcome.Success;
+        }
+        finally
+        {
+            lock (activity)
+            {
+                activity.State = ProcessState.Done;
+                activity.EndedUtc = DateTime.UtcNow;
+            }
+        }
     }
 
     /// <summary>How many times a run tries its network folders, <see cref="ConnectWait"/> apart, before it fails.</summary>

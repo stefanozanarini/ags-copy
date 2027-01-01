@@ -12,6 +12,9 @@
     TRAY=0          no tray icon at logon; remembered by later upgrades (TRAY=1 brings it back).
   Jobs, credentials and history in %ProgramData%\AGS-Copy are not part of the package:
   an upgrade or a removal leaves them in place.
+  Add-ons (Azure VM backups) are not in the package either: the service installs them into [INSTALLFOLDER]addons
+  when asked (agscopy addon install vm). A removal or an upgrade deletes that folder; after an upgrade the service
+  installs the add-ons of the new version again by itself.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
@@ -33,6 +36,10 @@
       <RegistrySearch Id="SavedTray" Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup" Name="Tray" Type="raw" Bitness="always64" />
     </Property>
     <SetProperty Id="TRAY" Value="[SAVEDTRAY]" After="AppSearch" Sequence="both" Condition="NOT TRAY AND SAVEDTRAY" />
+    <!-- Where the add-ons went, for RemoveFolderEx, which runs before the folders are known. -->
+    <Property Id="ADDONSFOLDER">
+      <RegistrySearch Id="AddonsFolder" Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup" Name="AddonsFolder" Type="raw" Bitness="always64" />
+    </Property>
 
     <!-- CONFIGPASSWORD reaches the registry through agscopy.exe, run as SYSTEM by a step whose command line stays
          out of the log: a RegistryValue would be written to the log with the password in it, hidden or not. -->
@@ -102,6 +109,12 @@
       </Component>
       <Component Id="SetupTray" Permanent="yes" Transitive="yes" Condition="TRAY">
         <RegistryValue Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup" Name="Tray" Type="string" Value="[TRAY]" KeyPath="yes" />
+      </Component>
+
+      <!-- The add-ons the service unpacked: not files of the package, so removed as a folder. -->
+      <Component Id="AddonsFolder">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\AGS-Copy\Setup" Name="AddonsFolder" Type="string" Value="[INSTALLFOLDER]addons" KeyPath="yes" />
+        <util:RemoveFolderEx On="uninstall" Property="ADDONSFOLDER" />
       </Component>
 
       <!-- Creates the Microsoft 365 app registration in a customer's tenant (run by its administrator). -->

@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\AgsCopy.Core\AgsCopy.Core.csproj" />
+    <ProjectReference Include="..\..\src\AgsCopy.Vm\AgsCopy.Vm.csproj" />
   </ItemGroup>
 
 </Project>

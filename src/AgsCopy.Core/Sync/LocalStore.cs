@@ -57,6 +57,13 @@ public sealed class LocalTarget(string root) : LocalSource(root), ITargetStore
 
     public long? FreeSpace() => DiskSpace.Free(Root);
 
+    public Stream? OpenAppend(string relative, out long length)
+    {
+        var file = new FileInfo(Full(relative));
+        length = file.Exists ? file.Length : 0;
+        return file.Exists ? new FileStream(file.FullName, FileMode.Append, FileAccess.Write, FileShare.None, 1 << 16) : null;
+    }
+
     public void Move(string relative, string newRelative)
     {
         if (Directory.Exists(Full(relative))) Directory.Move(Full(relative), Full(newRelative));

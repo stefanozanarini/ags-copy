@@ -521,12 +521,88 @@ Check ($setup.ConfigFile -eq $configFile -and -not $setup.ConfigPassword -and $s
 $keyAcl = (Get-Acl 'HKLM:\SOFTWARE\AGS-Copy\Setup').GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique
 Check (@($keyAcl | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544' }).Count -eq 0) "the Setup key is for SYSTEM and Administrators only ($($keyAcl -join ', '))"
 
+Step 'The Azure VM add-on installs only from the package of this version'
+$addons = "$env:ProgramFiles\AGS-Copy\addons"
+$vmAddon = ((AgsCli addon list --json).out | ConvertFrom-Json) | Where-Object { $_.name -eq 'vm' }
+Check (-not $vmAddon.installed -and $vmAddon.available) 'not installed by the MSI, installable by this build'
+Check (-not (Test-Path "$addons\vm")) 'no add-on folder after the installation'
+$addonZip = (Get-Item (Join-Path (Split-Path (Resolve-Path $Msi).Path) 'AGS-Copy-Addon-vm-*.zip')).FullName
+$forged = "$work\forged-addon.zip"
+Copy-Item $addonZip $forged
+[System.IO.File]::AppendAllText($forged, ' ')
+$r = AgsCli addon install vm --file $forged
+Check ($r.code -eq 4 -and -not (Test-Path "$addons\vm")) "a changed package is refused (exit $($r.code)): $($r.out.Trim())"
+$r = AgsCli addon install vm --file $addonZip
+Check ($r.code -eq 0) "installed from its zip: $($r.out.Trim())"
+$vmAddon = ((AgsCli addon list --json).out | ConvertFrom-Json) | Where-Object { $_.name -eq 'vm' }
+Check ($vmAddon.installed -and $vmAddon.wanted) "listed as installed ($($vmAddon.version)) and remembered for upgrades"
+# Only the bits that write: Modify and FullControl include reading, which Users and app packages have everywhere
+# in Program Files. Generic write and all (0x40000000, 0x10000000) come in rules that only folders below inherit.
+$writeBits = [long]([Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership') -bor 0x40000000 -bor 0x10000000
+$writers = (Get-Acl "$addons\vm").GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+    Where-Object { $_.AccessControlType -eq 'Allow' -and ([long]$_.FileSystemRights -band $writeBits) } |
+    ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique
+Check (@($writers | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', 'S-1-3-0' }).Count -eq 0) "only SYSTEM, Administrators and TrustedInstaller write the add-on ($($writers -join ', '))"
+
+Step 'An earlier point of a VM backup mounts through a differencing disk'
+# A real NTFS disk in a fixed VHD; the file is changed in the VHD itself, and the differencing disk
+# AGS-Copy writes holds the blocks as they were: Windows must mount it and read the old file.
+$vhdDir = "$work\vhd"
+New-Item -ItemType Directory -Force $vhdDir | Out-Null
+$parent = "$vhdDir\disk.vhd"
+# Not named DiskPart: PowerShell names ignore case, so the function would call itself instead of diskpart.exe.
+function Invoke-DiskPart($lines) {
+    Set-Content "$vhdDir\dp.txt" $lines -Encoding ascii
+    diskpart.exe /s "$vhdDir\dp.txt" | Out-Null
+    if ($LASTEXITCODE) { throw "diskpart failed: $lines" }
+}
+Invoke-DiskPart @("create vdisk file=`"$parent`" maximum=64 type=fixed", "select vdisk file=`"$parent`"", 'attach vdisk',
+    'create partition primary', 'format fs=ntfs quick label=E2EVM', 'assign letter=Q')
+$old = 'monday-' * 3000
+[System.IO.File]::WriteAllText('Q:\a.txt', $old)
+Invoke-DiskPart @("select vdisk file=`"$parent`"", 'detach vdisk')
+$raw = [System.IO.File]::ReadAllBytes($parent)
+$at = [System.Text.Encoding]::ASCII.GetString($raw).IndexOf($old)
+Check ($at -gt 0) "file data found in the VHD at $at"
+$start = [long]([math]::Floor($at / 4096) * 4096)
+$length = [int]([math]::Ceiling(($at + $old.Length) / 4096) * 4096 - $start)
+$before = [byte[]]::new($length)
+[Array]::Copy($raw, $start, $before, 0, $length)
+$new = [System.Text.Encoding]::ASCII.GetBytes('friday-' * 3000)
+$f = [System.IO.File]::OpenWrite($parent); $f.Seek($at, 'Begin') | Out-Null; $f.Write($new, 0, $new.Length); $f.Dispose()
+
+# Loaded from copies: a DLL of Program Files loaded here would keep this script running, and the uninstall
+# below would close it (Restart Manager) to free the file.
+$lib = "$work\lib"
+New-Item -ItemType Directory -Force $lib | Out-Null
+Copy-Item "$env:ProgramFiles\AGS-Copy\AgsCopy.Core.dll", "$addons\vm\AgsCopy.Vm.dll" $lib
+Add-Type -Path "$lib\AgsCopy.Core.dll"
+Add-Type -Path "$lib\AgsCopy.Vm.dll"
+$child = "$vhdDir\point.vhd"
+$blocks = [System.Collections.Generic.List[System.ValueTuple[long, byte[]]]]::new()
+$blocks.Add([System.ValueTuple[long, byte[]]]::new($start, $before))
+[AgsCopy.Vm.Vhd]::WriteDifferencing($child, $parent, $blocks)
+function ReadOnlyMount($image) {
+    $disk = Mount-DiskImage -ImagePath $image -Access ReadOnly -PassThru | Get-Disk
+    if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
+    $part = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1MB } | Select-Object -First 1
+    if (-not $part.DriveLetter) { $part | Add-PartitionAccessPath -AssignDriveLetter; $part = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber }
+    "$($part.DriveLetter):\"
+}
+$drive = ReadOnlyMount $parent
+Check ((Get-Content "$drive\a.txt" -Raw) -eq ('friday-' * 3000)) 'the latest point reads the new file'
+Dismount-DiskImage -ImagePath $parent | Out-Null
+$drive = ReadOnlyMount $child
+Check ((Get-Content "$drive\a.txt" -Raw) -eq $old) "the earlier point reads the file as it was ($drive)"
+Dismount-DiskImage -ImagePath $child | Out-Null
+
 Step 'Uninstall'
 $p = Start-Process msiexec.exe -ArgumentList "/x `"$((Resolve-Path $Msi).Path)`" /qn" -Wait -PassThru
 Check ($p.ExitCode -eq 0) "msiexec /x exit code $($p.ExitCode)"
 Check (-not (Get-Service 'AGS-Copy' -ErrorAction SilentlyContinue)) 'AGS-Copy service removed'
 Check (-not (Get-Service 'AGS-Copy-Watchdog' -ErrorAction SilentlyContinue)) 'watchdog service removed'
 Check (Test-Path "$env:ProgramData\AGS-Copy\jobs.json") 'jobs kept in ProgramData'
+Check (-not (Test-Path $addons)) 'the add-ons removed with AGS-Copy'
 
 if ($failures.Count -gt 0) {
     Write-Host "`n$($failures.Count) check(s) failed:" -ForegroundColor Red

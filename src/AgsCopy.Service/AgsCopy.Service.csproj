@@ -15,6 +15,11 @@
     <PackageReference Include="System.Management" Version="8.0.0" />
   </ItemGroup>
 
+  <!-- The SHA-256 of the add-on zips built with this version (build\package.ps1): only those are installed. -->
+  <ItemGroup Condition="'$(AgsAddonVmSha256)' != ''">
+    <AssemblyMetadata Include="AgsAddon.vm.sha256" Value="$(AgsAddonVmSha256)" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\AgsCopy.Core\AgsCopy.Core.csproj" />
   </ItemGroup>
