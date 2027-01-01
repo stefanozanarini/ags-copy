@@ -36,6 +36,17 @@ public static class PathUtil
         return @"\\" + parts[0] + @"\" + parts[1];
     }
 
+    /// <summary>
+    /// The machine a path's credentials go to: the server of a UNC path, host and port of an SFTP one; null for a
+    /// local folder (or Microsoft 365, whose accounts sign in on their own).
+    /// </summary>
+    public static string? HostOf(string? path) =>
+        IsSftp(path) ? SftpLocation.TryParse(path) is { } s ? $"{s.Host}:{s.Port}".ToLowerInvariant() : null
+        : Server(path)?.ToLowerInvariant();
+
+    /// <summary>Whether a password saved for <paramref name="saved"/> may be sent where <paramref name="path"/> points.</summary>
+    public static bool SameHost(string? saved, string? path) => string.Equals(HostOf(saved), HostOf(path), StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Server name of a UNC path.</summary>
     public static string? Server(string? path) =>
         ShareRoot(path) is { } root ? root[2..root.IndexOf('\\', 2)] : null;

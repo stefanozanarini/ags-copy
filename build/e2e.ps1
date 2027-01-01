@@ -521,6 +521,100 @@ Check ($setup.ConfigFile -eq $configFile -and -not $setup.ConfigPassword -and $s
 $keyAcl = (Get-Acl 'HKLM:\SOFTWARE\AGS-Copy\Setup').GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique
 Check (@($keyAcl | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544' }).Count -eq 0) "the Setup key is for SYSTEM and Administrators only ($($keyAcl -join ', '))"
 
+Step 'Security: links users made, and a program posing as the service'
+$lnkSrc = "$work\lnk-src"; $lnkDst = "$work\lnk-dst"; $outside = "$work\lnk-outside"
+New-Item -ItemType Directory -Force "$lnkSrc\pwn", "$lnkSrc\fine", $lnkDst, $outside | Out-Null
+[IO.File]::WriteAllText("$lnkSrc\pwn\evil.txt", 'must not land outside')
+[IO.File]::WriteAllText("$lnkSrc\fine\ok.txt", 'fine')
+[IO.File]::WriteAllText("$outside\precious.txt", 'stays')
+# A junction owned by the Users group, as one a user who is not an administrator makes (mklink /J needs no privilege).
+function UserJunction($path, $target) {
+    New-Item -ItemType Junction -Path $path -Target $target | Out-Null
+    & icacls.exe $path /setowner '*S-1-5-32-545' /L | Out-Null
+    $LASTEXITCODE -eq 0
+}
+Check (UserJunction "$lnkDst\pwn" $outside) 'junction in the destination handed to the Users group'
+$ljob = Call 'jobs.save' @{
+    name = 'e2e-links'
+    source = @{ path = $lnkSrc }
+    destination = @{ path = $lnkDst }
+    mode = 'Mirror'
+    deletionConfirmed = $true
+    options = @{ useShadowCopy = $false; keepVersions = $true }
+}
+foreach ($n in 1, 2) {
+    $run = RunJob $ljob.id
+    Check (-not (Test-Path "$outside\evil.txt")) "run $($n): robocopy wrote nothing through the junction a user made"
+    Check ((Text "$outside\precious.txt") -eq 'stays') "run $($n): the mirror deleted nothing behind it"
+    Check ((Text "$lnkDst\fine\ok.txt") -eq 'fine') "run $($n): the rest copied"
+    Check ($run.outcome -eq 'Warning' -and $run.message -like '*junction*') "run $($n): the report names the link: $($run.outcome): $($run.message)"
+}
+Check (Test-Path "$lnkDst\pwn") 'the junction itself left in place'
+
+$users = "$work\lnk-users-dst"
+Check (UserJunction $users $outside) 'a destination that is itself a user''s junction'
+$ujob = Call 'jobs.save' @{ name = 'e2e-link-dest'; source = @{ path = $lnkSrc }; destination = @{ path = $users }; mode = 'Copy'; options = @{ useShadowCopy = $false } }
+$run = RunJob $ujob.id
+Check ($run.outcome -eq 'Failed' -and -not (Test-Path "$outside\fine")) "a destination that is a user's junction is not written: $($run.outcome): $($run.message)"
+
+$rt = "$work\lnk-restore"
+New-Item -ItemType Directory -Force $rt | Out-Null
+Check (UserJunction "$rt\fine" $outside) 'junction in the restore folder handed to the Users group'
+$op = Call 'restore.start' @{ jobId = $ljob.id; items = @('fine'); target = $rt; overwrite = $true }
+WaitFor { -not (Call 'restore.status' @{ id = $op.id }).running } 120 'the restore' | Out-Null
+$r = Call 'restore.status' @{ id = $op.id }
+Check (-not (Test-Path "$outside\ok.txt")) "a restore writes nothing through a user's junction ($($r.files) files, $($r.errorCount) errors $($r.error))"
+
+# While the service is stopped any program may create its pipe: agscopy must send it nothing.
+Stop-Service 'AGS-Copy-Watchdog'
+Stop-Service 'AGS-Copy'
+$fake = [System.IO.Pipes.NamedPipeServerStream]::new('AgsCopy.Service.v1', [System.IO.Pipes.PipeDirection]::InOut, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous)
+$connected = $fake.WaitForConnectionAsync()
+$r = AgsCli status
+$sent = 0
+try {
+    if ($connected.Wait(3000)) { $buf = [byte[]]::new(64); $read = $fake.ReadAsync($buf, 0, 64); if ($read.Wait(3000)) { $sent = $read.Result } }
+}
+catch { } # the client hung up: nothing to read
+Check ($r.code -ne 0 -and $r.out -match 'not the service|il servizio') "agscopy refuses a pipe the service does not own: exit $($r.code) $($r.out.Trim())"
+Check ($sent -eq 0) "nothing was sent to it ($sent bytes)"
+# The service started while the name is taken gets its pipe once the program lets go.
+Start-Service 'AGS-Copy'
+Start-Sleep -Seconds 6
+$fake.Dispose()
+# agscopy connects at Identification level, like the GUI: its first request after the start must pass the admin check.
+WaitFor { (AgsCli status).code -eq 0 } 60 'agscopy to reach the service after the impostor closed' | Out-Null
+$r = AgsCli run e2e-links --wait
+Check ($r.code -in 0, 1) "after a restart the first change from agscopy is allowed: exit $($r.code) $($r.out.Trim())"
+Start-Service 'AGS-Copy-Watchdog'
+
+# A junction an elevated administrator made (owned by Administrators) is still gone through.
+$adminSrc = "$work\lnk-admin-src"; $adminDst = "$work\lnk-admin-dst"; $adminTarget = "$work\lnk-admin-target"
+New-Item -ItemType Directory -Force "$adminSrc\mine", $adminDst, $adminTarget | Out-Null
+[IO.File]::WriteAllText("$adminSrc\mine\m.txt", 'through the administrator''s junction')
+New-Item -ItemType Junction -Path "$adminDst\mine" -Target $adminTarget | Out-Null
+$ajob = Call 'jobs.save' @{ name = 'e2e-admin-link'; source = @{ path = $adminSrc }; destination = @{ path = $adminDst }; mode = 'Copy'; options = @{ useShadowCopy = $false } }
+$run = RunJob $ajob.id
+Check ($run.outcome -eq 'Success' -and (Text "$adminTarget\m.txt") -like 'through*') "an administrator's junction is followed as before: $($run.outcome): $($run.message)"
+
+# Versions in a destination right below a drive root (C:\folder), the usual layout of a backup disk.
+$shallowSrc = "$work\shallow-src"; $shallow = 'C:\agscopy-e2e-shallow'
+New-Item -ItemType Directory -Force $shallowSrc | Out-Null
+[IO.File]::WriteAllText("$shallowSrc\v.txt", 'first')
+[IO.File]::WriteAllText("$shallowSrc\gone.txt", 'deleted later')
+$vjob = Call 'jobs.save' @{ name = 'e2e-shallow'; source = @{ path = $shallowSrc }; destination = @{ path = $shallow }; mode = 'Mirror'; deletionConfirmed = $true; options = @{ useShadowCopy = $false; keepVersions = $true } }
+$run = RunJob $vjob.id
+Start-Sleep -Seconds 2
+[IO.File]::WriteAllText("$shallowSrc\v.txt", 'second')
+Remove-Item "$shallowSrc\gone.txt"
+$run = RunJob $vjob.id
+$kept = @(Get-ChildItem "$shallow\_AGS-Copy-Versions" -Directory -ErrorAction SilentlyContinue)
+Check ($run.outcome -eq 'Success' -and $kept.Count -eq 1 -and (Text "$($kept[0].FullName)\v.txt") -eq 'first' -and (Text "$($kept[0].FullName)\gone.txt") -eq 'deleted later') "versions kept right below a drive root: $($run.outcome): $($run.message)"
+Remove-Item -Recurse -Force $shallow -ErrorAction SilentlyContinue
+$viewer = @((Call 'jobs.list') | Where-Object { $_.name -eq 'e2e-encrypted' })
+# Its script is the failing one the import step gave it; what matters is that it is not the hidden text viewers get.
+Check ($viewer.Count -eq 1 -and $viewer[0].scripts.before -and $viewer[0].scripts.before -notlike 'rem (hidden*') "administrators still see the scripts ($($viewer.Count) jobs named e2e-encrypted, script before: $($viewer[0].scripts.before))"
+
 Step 'The Azure VM add-on installs only from the package of this version'
 $addons = "$env:ProgramFiles\AGS-Copy\addons"
 $vmAddon = ((AgsCli addon list --json).out | ConvertFrom-Json) | Where-Object { $_.name -eq 'vm' }
@@ -610,3 +704,5 @@ if ($failures.Count -gt 0) {
     exit 1
 }
 Write-Host "`nAll end-to-end checks passed." -ForegroundColor Green
+# Said outright: otherwise the step ends with the exit code of the last program run (agscopy's 1 for a warning).
+exit 0

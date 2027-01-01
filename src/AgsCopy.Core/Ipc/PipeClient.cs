@@ -1,7 +1,9 @@
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace AgsCopy.Core.Ipc;
 
@@ -29,6 +31,8 @@ public static class PipeClient
         {
             throw new ServiceUnavailableException();
         }
+        // Passwords and keys go out on this connection: only to the service itself.
+        CheckServer(pipe);
 
         var request = new PipeRequest
         {
@@ -51,6 +55,65 @@ public static class PipeClient
 
     public static Task CallAsync(string command, object? payload = null, TimeSpan? timeout = null, CancellationToken ct = default) =>
         CallAsync<JsonElement?>(command, payload, timeout, ct);
+
+    /// <summary>
+    /// While the service is stopped (an upgrade, a restart) any program may create a pipe with its name and wait
+    /// for the GUI or agscopy to send it what they send the service. The process at the other end must be the
+    /// AGS-Copy service (or, in the portable exe, this very process).
+    /// </summary>
+    private static void CheckServer(NamedPipeClientStream pipe)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var server))
+            throw new ServiceUnavailableException();
+        var expected = AppPaths.Portable ? (uint)Environment.ProcessId : ServiceProcessId(AppPaths.ServiceName);
+        if (expected == 0 || server != expected)
+            throw new ServiceException(Loc.T("err.pipe.server"));
+    }
+
+    /// <summary>The process id of a running service, 0 when it is not running or cannot be asked.</summary>
+    private static uint ServiceProcessId(string name)
+    {
+        var manager = OpenSCManagerW(null, null, ScManagerConnect);
+        if (manager == IntPtr.Zero) return 0;
+        try
+        {
+            var service = OpenServiceW(manager, name, ServiceQueryStatus);
+            if (service == IntPtr.Zero) return 0;
+            try
+            {
+                var status = new byte[36]; // SERVICE_STATUS_PROCESS
+                if (!QueryServiceStatusEx(service, 0, status, status.Length, out _)) return 0;
+                return BitConverter.ToUInt32(status, 28); // dwProcessId
+            }
+            finally
+            {
+                CloseServiceHandle(service);
+            }
+        }
+        finally
+        {
+            CloseServiceHandle(manager);
+        }
+    }
+
+    private const uint ScManagerConnect = 0x0001;
+    private const uint ServiceQueryStatus = 0x0004;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenSCManagerW(string? machine, string? database, uint access);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenServiceW(IntPtr manager, string name, uint access);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool QueryServiceStatusEx(IntPtr service, int level, byte[] buffer, int size, out int needed);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool CloseServiceHandle(IntPtr handle);
 }
 
 public sealed class ServiceUnavailableException() : Exception("The AGS-Copy service is not running.");

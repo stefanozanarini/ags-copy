@@ -298,7 +298,9 @@ Italian (default) and English.
   get `AGSCOPY_JOB_NAME`, `AGSCOPY_JOB_ID`, `AGSCOPY_RUN_ID`, `AGSCOPY_PHASE`, `AGSCOPY_TRIGGER`,
   `AGSCOPY_MODE`, `AGSCOPY_SOURCES`, `AGSCOPY_DESTINATIONS` (`|`-separated), and after the copy
   `AGSCOPY_OUTCOME` (Success, Warning, Failed, Cancelled), `AGSCOPY_FILES_COPIED`,
-  `AGSCOPY_BYTES_COPIED`, `AGSCOPY_ERRORS`, `AGSCOPY_MESSAGE`. Their output (the last 64 KB) goes
+  `AGSCOPY_BYTES_COPIED`, `AGSCOPY_ERRORS`, `AGSCOPY_MESSAGE` (names from the source can be in it:
+  the characters cmd treats specially, `& | < > ^ % ! "`, arrive as `_`; still write `"%AGSCOPY_MESSAGE%"`
+  in quotes). Scripts run as SYSTEM: only administrators see their text. Their output (the last 64 KB) goes
   to the run's log, a failure to the report; a script still running after its time (30 minutes by
   default) is stopped with every process it started; one that asks for input gets none. Archive
   checks run no scripts.
@@ -364,6 +366,10 @@ Italian (default) and English.
     preferences, an RMM copying a file) is applied within seconds and moved to `import\done`, next
     to its outcome (`.result.json`). A `name.agscopy.password` next to it gives its password and is
     deleted. Only SYSTEM and Administrators may write in the folder: the jobs' scripts run as SYSTEM.
+  - A configuration is trusted as it is: its jobs' scripts run as SYSTEM on every computer that
+    applies it. Keep the `CONFIG` file on a share **only administrators may write to**, reach it by
+    its full name (`\\server.domain\share`, not a short name or an IP another host could answer
+    for) and require SMB signing.
   - Applied configurations **update the jobs with the same name** in place (history, destination
     index and versions are kept) and add the others; jobs keep the enabled state they have in the
     file; passwords the file does not carry stay as they are on the computer. The same
@@ -572,9 +578,32 @@ AGS-Copy.exe --run <job id>   ──┘   JSON lines, one request per connection
     passes are copying.
   - If the command line would grow past 30,000 characters (thousands of folders), the job falls
     back to a single process.
-- **Permissions**: everyone logged on can read the status (the tray). Every other request
-  (edit, run, simulate, read logs) needs an elevated administrator. The service checks this on
-  the process token at the other end of the pipe.
+- **Permissions**: everyone logged on can read the status (the tray) and the jobs, without the
+  text of their scripts. Every other request (edit, run, simulate, read logs) needs an elevated
+  administrator. The service checks this on the token of the pipe connection itself, and the GUI
+  and `agscopy` send nothing until they know the other end of the pipe is the AGS-Copy service
+  (a program that created the pipe while the service was stopped gets no request).
+- **Security rules** the service keeps while it works as SYSTEM:
+  - names from a listing that Windows would read as something else (`..\`, `C:\`, `name:stream`,
+    a trailing dot, `CON`; an SFTP server on Linux allows them) are reported and skipped, never
+    used to build a path: nothing is written, moved or deleted outside the job's folders;
+  - a junction or link that a user who is not an administrator made in a local destination, in
+    place of it, in the versions folder or in a restore folder is never gone through (the item is
+    reported; deleting an extra that is a link removes only the link). Links that SYSTEM or the
+    administrators own (a disk mounted in a folder) are fine. Destinations users may write in stay
+    readable by them: the copies take the destination's permissions;
+  - a saved password (network folder, SFTP) is only sent to the server it was saved for: after
+    changing the server it must be typed again. In an export each sealed password carries its
+    server, and is not used if the job in the file now points elsewhere. Network accounts are
+    the exception: they go to any share they are chosen for;
+  - `%ProgramData%\AGS-Copy` made by a user before the installation (they would own it) is moved
+    aside to `AGS-Copy.untrusted-<date>` and made again;
+  - extra robocopy arguments cannot hold switches that could change the source or which
+    folders are copied (`/MOV`, `/MOVE`, `/M`, `/JOB`, `/SD`, `/DD`, `/NOSD`, `/NODD`), and file
+    exclusions cannot start with `/`;
+  - an encrypted file whose header asks for an unusual number of rounds is treated as written
+    with another password; a downloaded update must come from GitHub over https and match the
+    SHA-256 GitHub publishes.
 - Two shares of the **same server with different accounts** are a Windows limit (error 1219).
   Use the same account, or reach one of them by IP address.
 

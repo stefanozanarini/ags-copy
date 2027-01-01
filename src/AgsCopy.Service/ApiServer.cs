@@ -204,7 +204,7 @@ public sealed class ApiServer(
                         return Json(200, new
                         {
                             status = StatusBuilder.Build(store, history, executor, scheduler, Version).Jobs.FirstOrDefault(j => j.Id == id),
-                            job = JobStore.Sanitize(job),
+                            job = JobStore.ForViewer(job),
                         });
                     case ["runs"]:
                         return Json(200, history.List(id, Limit(50, HistoryStore.MaxRunsPerJob)));

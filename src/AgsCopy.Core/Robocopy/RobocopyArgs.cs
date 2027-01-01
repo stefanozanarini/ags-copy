@@ -29,7 +29,8 @@ public static class RobocopyArgs
         bool listOnly,
         string? unicodeLog,
         bool tee,
-        IReadOnlyCollection<string>? rootExcludedDirs = null)
+        IReadOnlyCollection<string>? rootExcludedDirs = null,
+        IReadOnlyCollection<string>? excludedPaths = null)
     {
         var o = job.Options;
         var a = new List<string> { PathUtil.NormalizeDir(source), PathUtil.NormalizeDir(destination) };
@@ -65,6 +66,9 @@ public static class RobocopyArgs
         if (o.FatFileTimes) a.Add("/FFT");
 
         var xf = o.FilesExcluded.Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
+        // Each name is its own argument: "/MOV" there would be read as the switch, and delete the source.
+        if (ExcludedSwitches(o) is { Count: > 0 } switches)
+            throw new InvalidOperationException("Exclusions cannot start with '/': " + string.Join(' ', switches));
         if (xf.Count > 0)
         {
             a.Add("/XF");
@@ -75,6 +79,7 @@ public static class RobocopyArgs
         // Always, even with versions turned off: a mirror must never purge the kept versions.
         xd.Add(Versions.FolderName);
         if (pass == RobocopyPass.Root && rootExcludedDirs != null) xd.AddRange(rootExcludedDirs);
+        if (excludedPaths != null) xd.AddRange(excludedPaths);
         if (xd.Count > 0)
         {
             a.Add("/XD");
@@ -113,17 +118,30 @@ public static class RobocopyArgs
     }
 
     /// <summary>
-    /// Robocopy switches that write to the source: /MOV and /MOVE delete it after copying,
-    /// /M clears its archive attribute. AGS-Copy only ever reads the source.
+    /// Robocopy switches extra arguments may not hold, as they could change the source: /MOV and /MOVE delete it
+    /// after copying, /M clears its archive attribute (AGS-Copy only ever reads the source); /JOB loads switches
+    /// from a file (/MOV among them), /SD, /DD, /NOSD and /NODD change which folders are copied.
     /// </summary>
-    private static readonly string[] SourceWriting = ["/MOV", "/MOVE", "/M"];
+    private static readonly string[] Forbidden = ["/MOV", "/MOVE", "/M", "/JOB", "/SD", "/DD", "/NOSD", "/NODD"];
 
     public static List<string> SourceWritingSwitches(string? extraArguments) =>
         string.IsNullOrWhiteSpace(extraArguments)
             ? []
             : CommandLine.Split(extraArguments)
-                .Where(x => SourceWriting.Contains(x.Trim(), StringComparer.OrdinalIgnoreCase))
+                .Where(x => Forbidden.Contains(SwitchName(x), StringComparer.OrdinalIgnoreCase))
                 .ToList();
+
+    /// <summary>"/LOG:C:\x.txt" → "/LOG".</summary>
+    private static string SwitchName(string argument)
+    {
+        var a = argument.Trim();
+        var colon = a.IndexOf(':');
+        return colon > 0 ? a[..colon] : a;
+    }
+
+    /// <summary>Excluded file names that robocopy would read as switches (folders are passed with '\\', never '/').</summary>
+    public static List<string> ExcludedSwitches(CopyOptions o) =>
+        o.FilesExcluded.Select(s => s.Trim()).Where(s => s.StartsWith('/')).ToList();
 
     /// <summary>Approximate command line length once quoted.</summary>
     public static int Length(IEnumerable<string> args) =>

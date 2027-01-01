@@ -710,7 +710,7 @@ public static class SyncEngine
                     }
                     // A file another program keeps open stays so for longer than the retries wait, and one
                     // moved or deleted from the source does not come back.
-                    if (attempt >= settings.Retries || IsLocked(e) || IsGone(e))
+                    if (attempt >= settings.Retries || IsLocked(e) || IsGone(e) || IsRefused(e))
                     {
                         Error(new CopyError(source.Display(c.Source.Relative), Code(e), "Copying File", e.Message));
                         break;
@@ -1188,7 +1188,10 @@ public static class SyncEngine
     /// or that the account may not read fails again the same way, at once.
     /// </summary>
     public static bool IsTransient(Exception e) =>
-        IsIo(e) && e is not (UnauthorizedAccessException or DirectoryNotFoundException or FileNotFoundException or PathTooLongException);
+        IsIo(e) && !IsRefused(e) && e is not (UnauthorizedAccessException or DirectoryNotFoundException or FileNotFoundException or PathTooLongException);
+
+    /// <summary>A name or a link refused on purpose: the same at every attempt, reported at once.</summary>
+    public static bool IsRefused(Exception e) => e is UnsafeNameException or UntrustedLinkException;
 
     /// <summary>A stream written through, counting the bytes; closes the one it wraps.</summary>
     private sealed class CountingStream(Stream inner) : Stream

@@ -76,6 +76,8 @@ public static class JobValidator
         if ((sources.Any(x => x.IsUrl) || destinations.Any(x => x.IsUrl)) && !string.IsNullOrWhiteSpace(o.ExtraArguments)) errors.Add(T("val.sftpargs"));
         if (RobocopyArgs.SourceWritingSwitches(o.ExtraArguments) is { Count: > 0 } forbidden)
             errors.Add(Loc.Fl(lang, "val.sourcewrite", string.Join(' ', forbidden)));
+        if (RobocopyArgs.ExcludedSwitches(o) is { Count: > 0 } switches)
+            errors.Add(Loc.Fl(lang, "val.exclude.switch", string.Join(' ', switches)));
 
         if (job.Scripts.TimeoutMinutes is < 1 or > JobScripts.MaxTimeoutMinutes && job.Scripts.Any)
             errors.Add(Loc.Fl(lang, "val.script.timeout", JobScripts.MaxTimeoutMinutes));

@@ -148,6 +148,8 @@ public sealed class VmImageBackup(Action<string> log)
     {
         var root = VmFolder(destination, platform.FolderName);
         Directory.CreateDirectory(root);
+        // The service writes as SYSTEM: not through a link a user made, in the VM's folder or above it.
+        if (LinkGuard.Applies(root)) LinkGuard.CheckAll(root);
         var manifest = Load(root) ?? new VmManifest();
         var result = new VmBackupResult();
         var vm = platform.GetVm();
@@ -198,8 +200,8 @@ public sealed class VmImageBackup(Action<string> log)
                 Save(root, manifest);
             }
             var pending = manifest.Pending!;
-            Directory.CreateDirectory(Path.Combine(root, week.Folder));
-            File.WriteAllText(Path.Combine(root, week.Folder, "vm.json"), vm.Config);
+            Directory.CreateDirectory(Guard(root, Path.Combine(root, week.Folder)));
+            File.WriteAllText(Guard(root, Path.Combine(root, week.Folder, "vm.json")), vm.Config);
 
             foreach (var d in vm.Disks)
             {
@@ -272,9 +274,9 @@ public sealed class VmImageBackup(Action<string> log)
     private void BackupDisk(IVmPlatform platform, string root, VmManifest manifest, VmWeek? last, VmWeek week, VmDisk disk,
         VmDiskFile file, string snapshot, VmDiskProgress progress, VmBackupResult result, CancellationToken ct)
     {
-        var vhd = Path.Combine(root, week.Folder, file.File);
-        var blocksFile = vhd + ".blocks";
-        var blocksNew = blocksFile + ".new";
+        var vhd = Guard(root, Path.Combine(root, week.Folder, file.File));
+        var blocksFile = Guard(root, vhd + ".blocks");
+        var blocksNew = Guard(root, blocksFile + ".new");
         var previousVhd = PreviousVhd(root, last, disk);
         var resumed = progress.Started && File.Exists(vhd);
         if (!resumed) progress.NextBlock = 0;
@@ -321,7 +323,7 @@ public sealed class VmImageBackup(Action<string> log)
 
         log($"{disk.Name}: asking what changed");
         var changes = source.Changes();
-        var journal = progress.Kind == "incremental" ? Path.Combine(root, week.Folder, file.File + Journal) : null;
+        var journal = progress.Kind == "incremental" ? Guard(root, Path.Combine(root, week.Folder, file.File + Journal)) : null;
         Apply(vhd, disk.SizeBytes, source, changes, [.. progress.Refetch], index, journal, progress.Kind == "full", resumed, progress, () =>
         {
             index.Save(blocksNew);
@@ -438,12 +440,12 @@ public sealed class VmImageBackup(Action<string> log)
         var stamp = p.Point.Utc.ToString("yyyyMMdd-HHmmss");
         foreach (var journal in Directory.GetFiles(dir, "*" + Journal))
         {
-            var points = Path.Combine(dir, "points");
+            var points = Guard(root, Path.Combine(dir, "points"));
             Directory.CreateDirectory(points);
             var disk = Path.GetFileName(journal)[..^Journal.Length];
-            File.Move(journal, Path.Combine(points, $"{stamp}.{disk}.rdelta"), true);
+            File.Move(Guard(root, journal), Guard(root, Path.Combine(points, $"{stamp}.{disk}.rdelta")), true);
         }
-        foreach (var hashes in Directory.GetFiles(dir, "*.blocks.new")) File.Move(hashes, hashes[..^4], true);
+        foreach (var hashes in Directory.GetFiles(dir, "*.blocks.new")) File.Move(Guard(root, hashes), Guard(root, hashes[..^4]), true);
         if (week == null)
         {
             week = p.Week ?? throw new InvalidDataException("The pending point names no week");
@@ -482,8 +484,8 @@ public sealed class VmImageBackup(Action<string> log)
             var week = manifest.Weeks.First(w => w.Folder == p.Folder);
             foreach (var journal in Directory.Exists(dir) ? Directory.GetFiles(dir, "*" + Journal) : [])
             {
-                var vhd = journal[..^Journal.Length];
-                var n = ReverseDelta.Undo(journal, vhd);
+                var vhd = Guard(root, journal[..^Journal.Length]);
+                var n = ReverseDelta.Undo(Guard(root, journal), vhd);
                 log($"{Path.GetFileName(vhd)}: {n} blocks put back as they were before the run cut short");
                 File.Delete(journal);
             }
@@ -544,9 +546,20 @@ public sealed class VmImageBackup(Action<string> log)
         return manifest;
     }
 
+    /// <summary>
+    /// <paramref name="path"/>, once it and every folder between it and the VM's folder are known not to be links a
+    /// user made (<see cref="LinkGuard"/>): what the service writes, moves or puts back.
+    /// </summary>
+    private static string Guard(string root, string path)
+    {
+        if (LinkGuard.Applies(root)) LinkGuard.CheckBelow(root, path);
+        return path;
+    }
+
     private static void Save(string root, VmManifest manifest)
     {
-        var file = Path.Combine(root, ManifestName);
+        var file = Guard(root, Path.Combine(root, ManifestName));
+        Guard(root, file + ".tmp");
         File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(manifest, Json.Indented));
         File.Move(file + ".tmp", file, true);
     }
