@@ -536,8 +536,11 @@ $r = AgsCli addon install vm --file $addonZip
 Check ($r.code -eq 0) "installed from its zip: $($r.out.Trim())"
 $vmAddon = ((AgsCli addon list --json).out | ConvertFrom-Json) | Where-Object { $_.name -eq 'vm' }
 Check ($vmAddon.installed -and $vmAddon.wanted) "listed as installed ($($vmAddon.version)) and remembered for upgrades"
+# Only the bits that write: Modify and FullControl include reading, which Users and app packages have everywhere
+# in Program Files. Generic write and all (0x40000000, 0x10000000) come in rules that only folders below inherit.
+$writeBits = [long]([Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership') -bor 0x40000000 -bor 0x10000000
 $writers = (Get-Acl "$addons\vm").GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
-    Where-Object { $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]'Write, Modify, FullControl') } |
+    Where-Object { $_.AccessControlType -eq 'Allow' -and ([long]$_.FileSystemRights -band $writeBits) } |
     ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique
 Check (@($writers | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', 'S-1-3-0' }).Count -eq 0) "only SYSTEM, Administrators and TrustedInstaller write the add-on ($($writers -join ', '))"
 
