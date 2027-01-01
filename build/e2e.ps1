@@ -612,7 +612,7 @@ $kept = @(Get-ChildItem "$shallow\_AGS-Copy-Versions" -Directory -ErrorAction Si
 Check ($run.outcome -eq 'Success' -and $kept.Count -eq 1 -and (Text "$($kept[0].FullName)\v.txt") -eq 'first' -and (Text "$($kept[0].FullName)\gone.txt") -eq 'deleted later') "versions kept right below a drive root: $($run.outcome): $($run.message)"
 Remove-Item -Recurse -Force $shallow -ErrorAction SilentlyContinue
 $viewer = @((Call 'jobs.list') | Where-Object { $_.name -eq 'e2e-encrypted' })
-Check ($viewer.Count -eq 1 -and $viewer[0].scripts.before -like '*AGSCOPY_JOB_NAME*') 'administrators still see the scripts'
+Check ($viewer.Count -eq 1 -and $viewer[0].scripts.before -like '*AGSCOPY_JOB_NAME*') "administrators still see the scripts ($($viewer.Count) jobs named e2e-encrypted, script before: $($viewer[0].scripts.before))"
 
 Step 'Uninstall'
 $p = Start-Process msiexec.exe -ArgumentList "/x `"$((Resolve-Path $Msi).Path)`" /qn" -Wait -PassThru
