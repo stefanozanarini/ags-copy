@@ -628,3 +628,5 @@ if ($failures.Count -gt 0) {
     exit 1
 }
 Write-Host "`nAll end-to-end checks passed." -ForegroundColor Green
+# Said outright: otherwise the step ends with the exit code of the last program run (agscopy's 1 for a warning).
+exit 0
