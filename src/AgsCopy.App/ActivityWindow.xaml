@@ -22,7 +22,7 @@
             </StackPanel>
         </Border>
 
-        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="12,8">
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
             <DockPanel>
                 <Button DockPanel.Dock="Right" Content="{l:T activity.close}" Click="Close_Click" />
                 <CheckBox x:Name="FollowBox" Content="{l:T activity.follow}" IsChecked="True" VerticalAlignment="Center" />
@@ -35,8 +35,8 @@
                 <RowDefinition Height="5" />
                 <RowDefinition Height="*" MinHeight="100" />
             </Grid.RowDefinitions>
-            <DataGrid x:Name="ProcessGrid" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column"
-                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EEF0F3" BorderBrush="{StaticResource Border}" RowHeight="26">
+            <DataGrid x:Name="ProcessGrid" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
+                      BorderBrush="{StaticResource Border}">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="{l:T activity.col.part}" Binding="{Binding Label}" Width="170" />
                     <DataGridTextColumn Header="{l:T activity.col.state}" Binding="{Binding State}" Width="110" />

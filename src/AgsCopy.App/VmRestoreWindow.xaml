@@ -6,7 +6,7 @@
         Width="760" Height="560" MinWidth="560" MinHeight="400"
         WindowStartupLocation="CenterOwner">
     <DockPanel>
-        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="16,10">
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
             <DockPanel>
                 <Button DockPanel.Dock="Right" Content="{l:T activity.close}" Click="Close_Click" />
                 <StackPanel Orientation="Horizontal">
@@ -21,8 +21,8 @@
             <TextBlock Text="{l:T vmrestore.hint}" Style="{StaticResource Hint}" TextWrapping="Wrap" />
             <TextBlock x:Name="StateText" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,6,0,0" />
         </StackPanel>
-        <DataGrid x:Name="PointGrid" Margin="16,0,16,12" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column"
-                  GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EEF0F3" BorderBrush="{StaticResource Border}" RowHeight="26">
+        <DataGrid x:Name="PointGrid" Margin="16,0,16,12" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
+                  BorderBrush="{StaticResource Border}">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="{l:T vmrestore.col.when}" Binding="{Binding When}" Width="170" />
                 <DataGridTextColumn Header="{l:T vmrestore.col.kind}" Binding="{Binding Kind}" Width="200" />

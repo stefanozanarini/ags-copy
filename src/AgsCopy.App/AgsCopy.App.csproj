@@ -29,6 +29,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Tray.png" LogicalName="Tray.png" />
+    <!-- The same picture as the logo in the main window's header. -->
+    <Resource Include="Tray.png" />
   </ItemGroup>
 
   <ItemGroup>

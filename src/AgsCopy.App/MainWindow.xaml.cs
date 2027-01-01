@@ -1,7 +1,9 @@
 using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using AgsCopy.Core.Ipc;
 using AgsCopy.Core.Models;
@@ -35,6 +37,7 @@ public partial class MainWindow : Window
             ShowUpdate(await Updater.CheckAsync());
         };
         Closed += (_, _) => _timer.Stop();
+        SizeChanged += (_, _) => FitToolbar();
         Closing += (_, e) =>
         {
             if (!Replaced && _editor is { IsDirty: true } && !Ui.Confirm(this, Loc.T("editor.unsaved.close"))) e.Cancel = true;
@@ -123,14 +126,67 @@ public partial class MainWindow : Window
     {
         var sel = Selected;
         NewButton.IsEnabled = _online;
-        DuplicateButton.IsEnabled = _online && sel != null;
-        DeleteButton.IsEnabled = _online && sel is { Running: false };
+        DuplicateItem.IsEnabled = _online && sel != null;
+        DeleteItem.IsEnabled = _online && sel is { Running: false };
+        JobMenuButton.IsEnabled = DuplicateItem.IsEnabled;
         RunButton.IsEnabled = _online && sel is { Running: false };
         StopButton.IsEnabled = _online && sel is { Running: true };
         // Also while the service is too busy to answer the status: the window waits for it on its own.
         ActivityButton.IsEnabled = sel is { Running: true };
         HistoryButton.IsEnabled = RestoreButton.IsEnabled = _online && sel != null;
         PauseButton.IsEnabled = ReportButton.IsEnabled = _online;
+    }
+
+    /// <summary>
+    /// The toolbar stays on one line: when the texts do not fit, the buttons show their icon only
+    /// and the text moves to the tooltip. "New job" keeps its text.
+    /// </summary>
+    private void FitToolbar()
+    {
+        var buttons = new FrameworkElement[] { RunButton, StopButton, ActivityButton, HistoryButton, RestoreButton, ReportButton, PauseButton, MoreButton };
+        foreach (var b in buttons) Fluent.SetCompact(b, false);
+        ToolbarRow.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var compact = ToolbarRow.ActualWidth > 0 && ToolbarRow.DesiredSize.Width > ToolbarRow.ActualWidth;
+        if (compact)
+            foreach (var b in buttons) Fluent.SetCompact(b, true);
+        ToolbarRow.InvalidateMeasure();
+    }
+
+    /// <summary>The "⋯" and "More" buttons open their menu under themselves.</summary>
+    private void OpenMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { ContextMenu: { } menu } button) return;
+        menu.PlacementTarget = button;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    /// <summary>A right click selects the job under the mouse, as a left click would, before its menu opens.</summary>
+    private void JobTree_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var d = e.OriginalSource as DependencyObject;
+        while (d is not null and not TreeViewItem)
+            d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+        if (d is TreeViewItem item)
+        {
+            item.IsSelected = true;
+            item.Focus();
+        }
+    }
+
+    /// <summary>The job's menu offers what the toolbar allows for it; nothing on the empty space.</summary>
+    private void JobTree_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (Selected == null)
+        {
+            e.Handled = true;
+            return;
+        }
+        TreeRunItem.IsEnabled = RunButton.IsEnabled;
+        TreeStopItem.IsEnabled = StopButton.IsEnabled;
+        TreeHistoryItem.IsEnabled = HistoryButton.IsEnabled;
+        TreeDuplicateItem.IsEnabled = DuplicateItem.IsEnabled;
+        TreeDeleteItem.IsEnabled = DeleteItem.IsEnabled;
     }
 
     private void ShowEmptyState()

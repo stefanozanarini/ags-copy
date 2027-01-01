@@ -12,6 +12,9 @@ public sealed class PageNode(JobRow row, int index, string titleKey) : Observabl
     public int Index { get; } = index;
     public string Title => Loc.T(titleKey);
 
+    /// <summary>The page's icon in the tree: folder, gear, calendar, list.</summary>
+    public string Glyph => Index switch { 0 => "\uE8B7", 1 => "\uE713", 2 => "\uE787", _ => "\uE8FD" };
+
     public bool IsSelected
     {
         get => _selected;
@@ -95,6 +98,14 @@ public sealed class JobRow : ObservableObject
                 : Loc.T("main.never");
         }
     }
+
+    /// <summary>The short state in the job's badge: running, the outcome of the last run, or never run.</summary>
+    public string BadgeText => _s.Running ? Loc.T("outcome.Running")
+        : _s.LastRun is { } r ? Loc.T("outcome." + r.Outcome) : Loc.T("main.never");
+
+    /// <summary>The line under the name: the progress while running, otherwise when it last ran (the badge tells how).</summary>
+    public string DetailLine => _s.Running ? Progress.Describe(_s)
+        : _s.LastRun is { } r ? Loc.F("main.lastrun", Fmt.DateTime(r.StartUtc.ToLocalTime())) : "";
 
     /// <summary>0-100 while running with known totals.</summary>
     public double Percent => Progress.Percent(_s) ?? 0;

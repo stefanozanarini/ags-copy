@@ -7,7 +7,7 @@
         Width="820" Height="600" MinWidth="640" MinHeight="420"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
     <DockPanel>
-        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="16,10">
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button x:Name="UseButton" Content="{l:T net.use}" Style="{StaticResource PrimaryButton}" Click="Use_Click" Visibility="Collapsed" />
                 <Button x:Name="CloseButton" Content="{l:T net.close}" IsCancel="True" Click="Close_Click" />
@@ -28,7 +28,7 @@
                 <TextBlock Text="{l:T net.hint}" Style="{StaticResource Hint}" />
             </StackPanel>
 
-            <DataGrid x:Name="Grid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column"
+            <DataGrid x:Name="Grid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
                       SelectionChanged="Grid_SelectionChanged" MouseDoubleClick="Grid_MouseDoubleClick">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="{l:T net.col.name}" Binding="{Binding Name}" Width="*" />
@@ -51,7 +51,7 @@
                         <TextBlock x:Name="PasswordHint" Style="{StaticResource Hint}" />
                         <WrapPanel Margin="0,8,0,0">
                             <Button x:Name="SaveButton" Content="{l:T net.save}" Style="{StaticResource PrimaryButton}" Click="Save_Click" />
-                            <Button Content="{l:T net.new}" Click="New_Click" />
+                            <Button l:Fluent.Glyph="&#xE710;" Content="{l:T net.new}" Click="New_Click" />
                         </WrapPanel>
                         <WrapPanel Margin="0,6,0,0">
                             <Button x:Name="TestButton" Content="{l:T net.test}" Click="Test_Click" />

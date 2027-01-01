@@ -50,7 +50,7 @@
     </Window.Resources>
 
     <DockPanel>
-        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="16,10">
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
             <DockPanel>
                 <Button DockPanel.Dock="Right" Content="{l:T layout.ok}" Style="{StaticResource PrimaryButton}" IsDefault="True" IsCancel="True" Click="Ok_Click" />
                 <Button x:Name="SuggestButton" DockPanel.Dock="Left" Click="Suggest_Click" Visibility="Collapsed" HorizontalAlignment="Left" />

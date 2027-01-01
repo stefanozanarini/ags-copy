@@ -142,7 +142,7 @@
         </DataTemplate>
     </Window.Resources>
     <DockPanel>
-        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="16,10">
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Content="{l:T editor.cancel}" IsCancel="True" />
                 <Button Content="OK" Style="{StaticResource PrimaryButton}" Click="Ok_Click" IsDefault="True" MinWidth="80" />
