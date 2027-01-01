@@ -86,6 +86,18 @@ public sealed class GraphApi
     /// <summary>A source's connection: nothing in the library can be created, changed or deleted through it.</summary>
     public bool ReadOnly { get; }
 
+    /// <summary>
+    /// The run's patience with a line that drops: past the usual attempts, a call that fails because the connection
+    /// went is tried again until the line has been down for <see cref="LinePolicy.Outage"/>. None by default.
+    /// </summary>
+    public LinePolicy Line { get; set; } = LinePolicy.None;
+
+    /// <summary>One attempt that takes longer than this is given up and tried again: a connection that went silent.</summary>
+    public static TimeSpan RequestTimeout { get; set; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>A download that receives nothing for this long is dropped (and taken up again where the caller can).</summary>
+    public static TimeSpan StallTimeout { get; set; } = TimeSpan.FromMinutes(2);
+
     private int _retries;
 
     /// <summary>Calls sent again after throttling or a failure, for logs and tests.</summary>
@@ -97,36 +109,56 @@ public sealed class GraphApi
     /// </summary>
     public HttpResponseMessage Send(Func<HttpRequestMessage> build, bool auth = true, HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead)
     {
+        var line = Line;
+        var down = TimeSpan.Zero;
         for (var attempt = 1; ; attempt++)
         {
+            line.Cancel.ThrowIfCancellationRequested();
             using var req = build();
             // Not an I/O error the engine would note and pass over: the run stops.
             if (ReadOnly && req.Method != HttpMethod.Get && req.Method != HttpMethod.Head)
                 throw new InvalidOperationException($"Read-only connection: {req.Method} {req.RequestUri} refused");
-            if (auth) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token(CancellationToken.None).GetAwaiter().GetResult());
             HttpResponseMessage? res = null;
             Exception? failure = null;
+            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(line.Cancel);
+            attemptCts.CancelAfter(RequestTimeout);
             try
             {
-                res = _http.Send(req, CancellationToken.None);
-                if (completion == HttpCompletionOption.ResponseContentRead && res.Content is { } c) c.LoadIntoBufferAsync().GetAwaiter().GetResult();
+                if (auth) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token(attemptCts.Token).GetAwaiter().GetResult());
+                res = _http.Send(req, attemptCts.Token);
+                if (completion == HttpCompletionOption.ResponseContentRead && res.Content is { } c)
+                    c.LoadIntoBufferAsync().WaitAsync(attemptCts.Token).GetAwaiter().GetResult();
             }
-            catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException)
+            catch (OperationCanceledException) when (line.Cancel.IsCancellationRequested)
+            {
+                res?.Dispose();
+                throw;
+            }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException or OperationCanceledException or IOException || LinePolicy.IsLineDown(e))
             {
                 res?.Dispose();
                 res = null;
-                failure = e;
+                failure = e is OperationCanceledException ? new TimeoutException($"No answer within {RequestTimeout.TotalMinutes:0} minutes", e) : e;
             }
             if (res != null && !Retryable(res.StatusCode)) return res;
-            if (attempt >= MaxAttempts)
+            // The usual attempts, then, while the line is down, more of them until the job's outage has passed.
+            // A gateway that gets no answer (502, 504) is the line too; a busy service (429, 503) is not waited for longer.
+            var lineDown = failure != null || res!.StatusCode is HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout;
+            if (attempt >= MaxAttempts && (down >= line.Outage || !lineDown))
             {
                 if (res != null) return res;
                 throw new GraphException(failure!.Message, 0);
             }
-            var wait = res != null && RetryAfter(res) is { } after ? after : Backoff(attempt);
+            var wait = res != null && RetryAfter(res) is { } after ? after : attempt < MaxAttempts ? Backoff(attempt) : LinePolicy.Backoff(attempt - MaxAttempts + 1);
+            if (wait > MaxWait) wait = MaxWait;
+            if (attempt >= MaxAttempts && down + wait > line.Outage) wait = line.Outage - down;
             res?.Dispose();
             Interlocked.Increment(ref _retries);
-            _sleep(wait < MaxWait ? wait : MaxWait);
+            if (attempt >= MaxAttempts)
+                line.Log?.Invoke($"The line dropped ({req.RequestUri?.Host}: {failure?.Message ?? "no answer"}): trying again in {(int)wait.TotalSeconds}s, down for {(int)down.TotalMinutes} of {(int)line.Outage.TotalMinutes} min");
+            if (line.Outage > TimeSpan.Zero) line.Sleep(wait, line.Cancel);
+            else _sleep(wait);
+            down += wait;
         }
     }
 
@@ -383,7 +415,8 @@ public sealed class GraphDrive(GraphApi api, string driveId) : IGraphDrive
     /// <summary>The body of a download; closing it ends the response.</summary>
     private sealed class ResponseStream(HttpResponseMessage res) : Stream
     {
-        private readonly Stream _inner = res.Content.ReadAsStream();
+        // A download that goes silent (a router that dropped the connection without a word) ends instead of waiting for ever.
+        private readonly Stream _inner = new StallGuardStream(res.Content.ReadAsStream(), GraphApi.StallTimeout);
 
         public override bool CanRead => true;
         public override bool CanSeek => false;

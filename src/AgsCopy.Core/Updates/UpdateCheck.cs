@@ -5,7 +5,8 @@ using System.Text.Json;
 namespace AgsCopy.Core.Updates;
 
 /// <summary>A release newer than the running program.</summary>
-public sealed record UpdateInfo(Version Version, string PageUrl, string? MsiUrl, string? MsiName);
+/// <param name="MsiSha256">The SHA-256 GitHub publishes for the package (hex), checked once downloaded; null when GitHub gave none.</param>
+public sealed record UpdateInfo(Version Version, string PageUrl, string? MsiUrl, string? MsiName, string? MsiSha256 = null);
 
 /// <summary>
 /// Asks GitHub for the latest published release. Failures (offline, proxy, rate limit) are
@@ -49,8 +50,9 @@ public static class UpdateCheck
         if (!root.TryGetProperty("tag_name", out var tag) || ParseTag(tag.GetString()) is not { } version) return null;
         if (version <= Normalize(current)) return null;
 
-        var page = root.TryGetProperty("html_url", out var h) ? h.GetString() ?? ReleasesPage : ReleasesPage;
-        string? msiUrl = null, msiName = null;
+        // Opened with the shell and run elevated: only pages and packages on GitHub, over https.
+        var page = root.TryGetProperty("html_url", out var h) && OnGitHub(h.GetString(), "github.com") ? h.GetString()! : ReleasesPage;
+        string? msiUrl = null, msiName = null, sha = null;
         if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
         {
             foreach (var a in assets.EnumerateArray())
@@ -58,12 +60,17 @@ public static class UpdateCheck
                 var name = a.TryGetProperty("name", out var n) ? n.GetString() : null;
                 if (name == null || !name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase)) continue;
                 msiName = name;
-                msiUrl = a.TryGetProperty("browser_download_url", out var u) ? u.GetString() : null;
+                msiUrl = a.TryGetProperty("browser_download_url", out var u) && OnGitHub(u.GetString(), "github.com") ? u.GetString() : null;
+                if (a.TryGetProperty("digest", out var dg) && dg.GetString() is { } digest && digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                    sha = digest[7..].ToLowerInvariant();
                 break;
             }
         }
-        return new UpdateInfo(version, page, msiUrl, msiName);
+        return new UpdateInfo(version, page, msiUrl, msiName, sha);
     }
+
+    private static bool OnGitHub(string? url, string host) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps && u.Host.Equals(host, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>"v1.2.3" or "1.2.3" → 1.2.3; anything else → null.</summary>
     public static Version? ParseTag(string? tag)
@@ -93,6 +100,17 @@ public static class UpdateCheck
             await using var src = await response.Content.ReadAsStreamAsync(ct);
             await using var dst = File.Create(partial);
             await src.CopyToAsync(dst, ct);
+        }
+        if (update.MsiSha256 != null)
+        {
+            await using var check = File.OpenRead(partial);
+            var hash = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(check, ct)).ToLowerInvariant();
+            if (hash != update.MsiSha256)
+            {
+                check.Close();
+                File.Delete(partial);
+                throw new IOException("The downloaded package does not match the SHA-256 GitHub publishes for it: not installed.");
+            }
         }
         File.Move(partial, file, overwrite: true);
         return file;

@@ -55,6 +55,9 @@ public sealed class CopyJob
     /// </summary>
     public JobEncryption? Encryption { get; set; }
 
+    /// <summary>For a VM backup: when a run starts a new full instead of adding an incremental point.</summary>
+    public VmBackupOptions Vm { get; set; } = new();
+
     /// <summary>
     /// The user ticked "I understand files will be deleted". Required for Mirror.
     /// </summary>
@@ -182,6 +185,10 @@ public sealed class JobEndpoint
     [JsonIgnore]
     public bool IsM365 => PathUtil.IsM365(Path);
 
+    /// <summary>An Azure VM, backed up as disk images with an app account of the account store.</summary>
+    [JsonIgnore]
+    public bool IsAzureVm => PathUtil.IsAzureVm(Path);
+
     /// <summary>SFTP and Microsoft 365: reached only by the copy engine, never by robocopy.</summary>
     [JsonIgnore]
     public bool IsUrl => IsSftp || IsM365;
@@ -195,7 +202,9 @@ public sealed class JobEndpoint
 
     /// <summary>The path for people: a Microsoft 365 folder by its library's name, any other as written.</summary>
     [JsonIgnore]
-    public string Label => M365Location.TryParse(Path) is { } m ? m.Describe(DriveName) : PathUtil.NormalizeDir(Path);
+    public string Label => M365Location.TryParse(Path) is { } m ? m.Describe(DriveName)
+        : AzureVmLocation.TryParse(Path) is { } vm ? vm.Describe()
+        : PathUtil.NormalizeDir(Path);
 
     [JsonIgnore]
     public bool HasCredential => Credential is { UserName.Length: > 0 };
@@ -258,6 +267,20 @@ public sealed class CopyOptions
     /// </summary>
     [JsonPropertyName("fileRetries")]
     public int Retries { get; set; } = 5;
+
+    public const int MaxLineOutageMinutes = 24 * 60;
+
+    /// <summary>
+    /// How long a run waits for a line that dropped (SFTP, Microsoft 365, Azure) before it stops; the next run then
+    /// takes up from where it stopped. 0 = no waiting beyond a few quick attempts.
+    /// </summary>
+    public int LineOutageMinutes { get; set; } = 60;
+
+    /// <summary>A cap on the job's transfers in Mbit/s, so a slow line stays usable; 0 = none.</summary>
+    public double BandwidthMbps { get; set; }
+
+    /// <summary>Robocopy /Z: a large file interrupted by the network goes on from where it stopped (slower on a LAN).</summary>
+    public bool RestartableCopies { get; set; }
 
     /// <summary>/W:n</summary>
     [JsonPropertyName("fileRetryWaitSeconds")]
@@ -464,4 +487,70 @@ public sealed class EncryptionKeyRecord
     public int Rounds { get; set; }
     public string ProtectedPassword { get; set; } = "";
     public DateTime RetiredUtc { get; set; }
+}
+
+public enum VmFullEvery
+{
+    /// <summary>A full every <see cref="VmBackupOptions.FullDays"/> days, counted in calendar days.</summary>
+    Days,
+
+    /// <summary>A full on <see cref="VmBackupOptions.FullWeekDay"/>, or at the first run after it.</summary>
+    Weekly,
+
+    /// <summary>A full on day <see cref="VmBackupOptions.FullMonthDay"/> of each month (its last day in shorter months), or at the first run after it.</summary>
+    Monthly,
+}
+
+/// <summary>
+/// A VM backup is incremental: each run adds a point with only the blocks that changed. From time to time a run
+/// starts a new full instead, which begins a new chain (its own folder and .vhd per disk): retention removes whole
+/// chains, so the fuller the fulls, the finer the retention.
+/// </summary>
+public sealed class VmBackupOptions
+{
+    public const int MaxFullDays = 365;
+
+    public VmFullEvery FullEvery { get; set; } = VmFullEvery.Days;
+
+    /// <summary>1-365: with <see cref="VmFullEvery.Days"/>, the days between fulls (7 by default, as before).</summary>
+    public int FullDays { get; set; } = 7;
+
+    public DayOfWeek FullWeekDay { get; set; } = DayOfWeek.Sunday;
+
+    /// <summary>1-31; 31 means the last day of every month.</summary>
+    public int FullMonthDay { get; set; } = 1;
+
+    /// <summary>
+    /// False (default): a synthetic full, made on the destination from the chain before and checked block by block,
+    /// downloading only what changed and what fails its check. True: an active full, every disk downloaded again
+    /// from the platform (slower, and billed as egress on Azure), independent of the chain before.
+    /// </summary>
+    public bool ActiveFull { get; set; }
+
+    /// <summary>
+    /// Whether a run at <paramref name="nowLocal"/> starts a new full, the current chain having started at
+    /// <paramref name="chainStartLocal"/>. Calendar days, local time: a job at 02:00 every day gets its full on the
+    /// 7th day even when the run before started a few seconds later. A day missed (computer off) is made up at the next run.
+    /// </summary>
+    public bool FullDue(DateTime chainStartLocal, DateTime nowLocal)
+    {
+        var start = chainStartLocal.Date;
+        var today = nowLocal.Date;
+        switch (FullEvery)
+        {
+            case VmFullEvery.Weekly:
+            {
+                var last = today.AddDays(-(((int)today.DayOfWeek - (int)FullWeekDay + 7) % 7));
+                return start < last;
+            }
+            case VmFullEvery.Monthly:
+            {
+                DateTime Day(DateTime month) => new(month.Year, month.Month, Math.Min(Math.Clamp(FullMonthDay, 1, 31), DateTime.DaysInMonth(month.Year, month.Month)));
+                var last = Day(today) <= today ? Day(today) : Day(today.AddMonths(-1));
+                return start < last;
+            }
+            default:
+                return (today - start).Days >= Math.Clamp(FullDays, 1, MaxFullDays);
+        }
+    }
 }

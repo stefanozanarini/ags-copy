@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using AgsCopy.Core;
+using AgsCopy.Core.Addons;
 using AgsCopy.Core.Credentials;
 using AgsCopy.Core.Ipc;
 using AgsCopy.Core.Models;
@@ -156,18 +157,22 @@ public sealed class M365Accounts
     /// A source (or a backup to restore from, or a folder to list): read-only twice over, a store with no
     /// call that writes over a connection that sends nothing but GET.
     /// </summary>
-    public GraphSource OpenSource(JobEndpoint endpoint, string? lang)
+    /// <param name="line">The run's patience with a line that drops; none for browsing and checks.</param>
+    public GraphSource OpenSource(JobEndpoint endpoint, string? lang, LinePolicy? line = null)
     {
         var location = M365Location.TryParse(endpoint.Path) ?? throw new ServiceException(Loc.Tl(lang, "val.m365"));
-        return new GraphSource(new GraphDrive(Api(endpoint.Account, lang), location.DriveId), location, endpoint.Label);
+        var api = Api(endpoint.Account, lang);
+        if (line != null) api.Line = line;
+        return new GraphSource(new GraphDrive(api, location.DriveId), location, endpoint.Label);
     }
 
     /// <summary>A destination of the copy engine: the only store that writes. Never with a read-only account.</summary>
-    public GraphStore OpenTarget(JobEndpoint endpoint, string? lang)
+    public GraphStore OpenTarget(JobEndpoint endpoint, string? lang, LinePolicy? line = null)
     {
         var location = M365Location.TryParse(endpoint.Path) ?? throw new ServiceException(Loc.Tl(lang, "val.m365"));
         if (Find(endpoint.Account, lang) is { ReadOnly: true } a) throw new ServiceException(Loc.Fl(lang, "err.m365.readonly", a.Label));
         var api = Api(endpoint.Account, lang, readOnly: false);
+        if (line != null) api.Line = line;
         return new GraphStore(new GraphDrive(api, location.DriveId), location, endpoint.Label, AppPaths.TempDir);
     }
 
@@ -185,6 +190,28 @@ public sealed class M365Accounts
     }
 
     /// <summary>"Check access": the folder can be read, and for a destination written (a file written and deleted).</summary>
+    /// <summary>An Azure VM: reachable, its disks managed ones, and the app's role on the resource group enough.</summary>
+    public PathTestResult TestAzureVm(IVmAddon addon, PathTestRequest req, string? lang)
+    {
+        try
+        {
+            var location = AzureVmLocation.TryParse(req.Endpoint.Path) ?? throw new ServiceException(Loc.Tl(lang, "val.source"));
+            var vm = addon.Check(location, ArmToken(req.Endpoint.Account, lang));
+            if (vm.MissingActions.Count > 0)
+                return new PathTestResult { Message = Loc.Fl(lang, "test.azvm.role", location.ResourceGroup, string.Join(", ", vm.MissingActions)) };
+            var disks = string.Join(", ", vm.Disks.Select(d => $"{d.Name} {Fmt.Bytes(d.SizeBytes, Loc.CultureOf(lang))}"));
+            return new PathTestResult { Ok = true, Message = Loc.Fl(lang, "test.azvm.ok", vm.VmName, vm.Disks.Count, disks) };
+        }
+        catch (UnauthorizedAccessException e)
+        {
+            return new PathTestResult { Message = Loc.Fl(lang, "test.m365.denied", e.Message) };
+        }
+        catch (Exception e) when (e is ServiceException or MsalException || SyncEngine.IsIo(e))
+        {
+            return new PathTestResult { Message = e.Message };
+        }
+    }
+
     public PathTestResult Test(PathTestRequest req, string? lang)
     {
         try
@@ -368,7 +395,22 @@ public sealed class M365Accounts
         }
     }
 
-    private sealed class AppSource(M365Account account, M365Accounts owner, string? lang) : TokenSource
+    /// <summary>
+    /// Azure Resource Manager with an app account's certificate: the same app registration, given a role on the
+    /// VM's resource group. Only app accounts: a backup runs at night, with nobody to sign in.
+    /// </summary>
+    public Func<CancellationToken, Task<string>> ArmToken(string? accountId, string? lang)
+    {
+        var account = Find(accountId, lang);
+        if (account.Kind != M365AccessKind.App) throw new ServiceException(Loc.Fl(lang, "err.azvm.appaccount", account.Label));
+        var source = _sources.GetOrAdd(account.Id + "|arm", _ => new AppSource(account, this, lang, [ArmScope]));
+        return source.Get;
+    }
+
+    /// <summary>Azure Resource Manager, for VM backups.</summary>
+    public const string ArmScope = "https://management.azure.com/.default";
+
+    private sealed class AppSource(M365Account account, M365Accounts owner, string? lang, string[]? scopes = null) : TokenSource
     {
         private readonly Lazy<IConfidentialClientApplication> _app =
             new(() => M365.AppClient(account.TenantId, account.ClientId, Certificate(account.CertificateThumbprint ?? "", lang)));
@@ -377,7 +419,7 @@ public sealed class M365Accounts
         {
             try
             {
-                return (await _app.Value.AcquireTokenForClient(M365.AppScopes).ExecuteAsync(ct)).AccessToken;
+                return (await _app.Value.AcquireTokenForClient(scopes ?? M365.AppScopes).ExecuteAsync(ct)).AccessToken;
             }
             catch (MsalServiceException e) when (e.StatusCode is >= 400 and < 500)
             {

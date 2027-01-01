@@ -199,6 +199,58 @@ Italian (default) and English.
     notebooks are left alone. SharePoint may rewrite Office documents' properties on upload, which
     changes their size: without compression those documents may be copied again when the
     destination is read in full.
+- **Azure VMs** as a source (*Azure VM…* in a source's window): an offline copy of a VM's managed disks
+  on a disk or share, with its history there too, next to Azure Backup rather than instead of it.
+  - **An add-on, not in the MSI**, so a computer that only copies files carries none of it. The first *Azure
+    VM…* offers to install it; `agscopy addon install vm` does the same from a script. The service downloads
+    `AGS-Copy-Addon-vm-<version>.zip` from the releases of its own version, or takes the zip given with
+    `--file` (computers offline), and installs it only when its SHA-256 is the one built into the service with
+    that version: a changed or other package is refused. It goes to `Program Files\AGS-Copy\addons\vm`, where only
+    SYSTEM and administrators write, and is loaded from there into memory. After an upgrade the service installs
+    the add-on of the new version by itself (it remembers it in `ProgramData\AGS-Copy\addons.json`); offline, VM
+    jobs fail saying so until it is installed by hand. Removing AGS-Copy removes the add-ons. The portable
+    version has none. `agscopy addon list` tells what is installed.
+  - Each run takes an incremental snapshot of every disk in the VM's resource group, asks Azure which
+    ranges changed since the previous snapshot, and downloads only those (in parallel, each range
+    checked against the MD5 Azure sends). The first run downloads what the disks hold. The VM and its
+    disks are only read; the job's own snapshots are the only thing written in Azure, and all but the
+    last one (the base of the next run) are deleted.
+  - **Incremental, with fulls on a schedule.** Every run adds a point with only the blocks changed since the
+    last one. A full starts a new chain: in the destination `<vm>\full-<date>\` (`week-<date>` for chains made
+    before 0.5.22) holds one fixed `.vhd` per disk, always the latest point of the chain, mountable as it is,
+    and uploadable to Azure as a disk. Before a block is overwritten its old content goes to the run's reverse
+    delta (`points\<stamp>.<disk>.rdelta`), flushed first, so every point of the chain can be rebuilt.
+  - **A run cut short goes on from where it stopped.** Its snapshots stay in Azure (they cost only the space
+    they hold), and every 30 seconds the manifest records how far each disk got. The next run, within 7 days,
+    takes up the same snapshots, asks for the same ranges and downloads only the blocks not yet written, a
+    first full included; the point keeps the time the run started. Past 7 days, or when a snapshot was deleted
+    or the VM's disks changed, the run is undone as before (its blocks put back from the journal, a new chain
+    removed) and starts again. A read URL (SAS, 24 hours) is asked again 2 hours before it expires or when
+    Azure refuses it, so a long download never meets an expired one.
+  - *Mode and options → VM backup* says when a new full comes: every N days (7 by default), every week on a
+    day, or every month on a day (31 = the last day). Days are calendar days in the computer's time, and a day
+    missed (computer off) is made up at the first run after it. The full is *synthetic* by default: the last
+    chain's `.vhd` is copied on the destination, not downloaded again, and every 4 MiB block of the copy is
+    checked against the SHA-256 recorded when it was written (`<disk>.vhd.blocks`); a block that does not
+    match is downloaded again. An *active* full downloads every disk again instead (slower, billed as egress),
+    and does not depend on the chain before. *Run now with a full check* starts a synthetic full at once.
+  - Retention removes whole chains, once their last point is older than the days set there (0 = never): with
+    a full every 7 days and 18 days, about three chains stay; with monthly fulls a chain stays until the
+    retention has passed over its last day.
+  - **Single files**: *Restore* on a VM job lists the points; *Mount* attaches the disks of a point
+    read-only with drive letters (the chain's `.vhd` for its latest point, a differencing `.vhd` written in
+    `ProgramData\AGS-Copy\vm-restore` for an earlier one) and *Open* shows them in Explorer. They are
+    dismounted with the window, or when the service stops; a backup of the job waits for that.
+  - Access: an app account (certificate) of the account list, the same Entra app as Microsoft 365.
+    `installer\register-m365-app.ps1 -AppOnly -AzureVm -Subscription <id> -ResourceGroups <rg>` creates
+    the role *AGS-Copy VM backup* (read VMs and disks; create, read, open and delete snapshots) and
+    gives it to the app on those resource groups. The access check says which actions are missing.
+  - The engine (`VmImageBackup`) reaches the VM only through `IVmPlatform` (disks, a snapshot of all of them,
+    what changed since the last point, their data), so other hypervisors can use the same folders, restores and
+    retention. The VM's name is its folder in the destination and must be a plain name; a manifest
+    (`agscopy-vm.json`) that names a folder or file outside the VM's folder is refused, not followed.
+  - Downloads from Azure are billed as egress: the first run moves the used size of the disks, the
+    following ones what changed. Snapshots are crash-consistent (as after a power cut), disk by disk.
 - **Compression** (option, per job), of the files worth it: photos, videos, archives, PDFs and
   Office documents, already compressed, are left as they are (`Compression.cs`).
   - NTFS destination (local disk or Windows share): robocopy copies as usual, then the copies
@@ -246,7 +298,9 @@ Italian (default) and English.
   get `AGSCOPY_JOB_NAME`, `AGSCOPY_JOB_ID`, `AGSCOPY_RUN_ID`, `AGSCOPY_PHASE`, `AGSCOPY_TRIGGER`,
   `AGSCOPY_MODE`, `AGSCOPY_SOURCES`, `AGSCOPY_DESTINATIONS` (`|`-separated), and after the copy
   `AGSCOPY_OUTCOME` (Success, Warning, Failed, Cancelled), `AGSCOPY_FILES_COPIED`,
-  `AGSCOPY_BYTES_COPIED`, `AGSCOPY_ERRORS`, `AGSCOPY_MESSAGE`. Their output (the last 64 KB) goes
+  `AGSCOPY_BYTES_COPIED`, `AGSCOPY_ERRORS`, `AGSCOPY_MESSAGE` (names from the source can be in it:
+  the characters cmd treats specially, `& | < > ^ % ! "`, arrive as `_`; still write `"%AGSCOPY_MESSAGE%"`
+  in quotes). Scripts run as SYSTEM: only administrators see their text. Their output (the last 64 KB) goes
   to the run's log, a failure to the report; a script still running after its time (30 minutes by
   default) is stopped with every process it started; one that asks for input gets none. Archive
   checks run no scripts.
@@ -312,6 +366,10 @@ Italian (default) and English.
     preferences, an RMM copying a file) is applied within seconds and moved to `import\done`, next
     to its outcome (`.result.json`). A `name.agscopy.password` next to it gives its password and is
     deleted. Only SYSTEM and Administrators may write in the folder: the jobs' scripts run as SYSTEM.
+  - A configuration is trusted as it is: its jobs' scripts run as SYSTEM on every computer that
+    applies it. Keep the `CONFIG` file on a share **only administrators may write to**, reach it by
+    its full name (`\\server.domain\share`, not a short name or an IP another host could answer
+    for) and require SMB signing.
   - Applied configurations **update the jobs with the same name** in place (history, destination
     index and versions are kept) and add the others; jobs keep the enabled state they have in the
     file; passwords the file does not carry stay as they are on the computer. The same
@@ -330,6 +388,8 @@ Italian (default) and English.
     agscopy copy --source <path> --dest <path> [--name <name>] [--mirror] [--compress]
                  [--versions <days>] [--no-vss] [--exclude <pattern>]... [--exclude-dir <name>]...
                  [--source-account <name>] [--dest-account <name>] [--no-wait] [--json]
+    agscopy addon list [--json]
+    agscopy addon install <name> [--file <zip>]
     agscopy import <file|-> [--password <p> | --password-env <var> | --password-file <file>] [--new]
     agscopy export [<job>...] [-o <file>] [--password <p> | --password-env <var> | --password-file <file>]
     ```
@@ -433,6 +493,7 @@ AGS-Copy.exe --run <job id>   ──┘   JSON lines, one request per connection
 |---|---|
 | `src/AgsCopy.Core` | Job model, robocopy command builder, output parsers, preview, parallel plan, scheduling, DPAPI and network shares, pipe protocol, copy engine (`Sync/`), texts (`Loc.Strings.cs`) |
 | `src/AgsCopy.Service` | Worker service: job store, history, executor, scheduler, pipe server, SFTP (SSH.NET), Microsoft 365 accounts (MSAL), NTFS compression |
+| `src/AgsCopy.Vm` | The Azure VM add-on (disk images from snapshots, VHD, restore points), shipped as a zip of its own and loaded by the service only when installed |
 | `src/AgsCopy.Watchdog` | Worker service that starts or restarts `AGS-Copy` when it is down or hung |
 | `src/AgsCopy.App` | WPF GUI: job tree and editor, endpoint dialogs, history, restore, tray |
 | `tests/AgsCopy.Core.Tests` | xUnit tests of the Core logic (they also run on Linux) |
@@ -481,6 +542,22 @@ AGS-Copy.exe --run <job id>   ──┘   JSON lines, one request per connection
   reported. A folder that is not there or that the account may not read is reported at once.
   Nothing below an unreadable folder is copied or deleted in that run.
 
+  **Slow or unstable lines** (*Mode and options → Slow or unstable connections*). When the line drops
+  during a run to or from SFTP or Microsoft 365, or the download of an Azure VM, the run waits for it:
+  each call or connection is tried again, waiting 5 s, 10 s, 20 s… up to 5 minutes between attempts, until
+  the line has been down for the job's wait (60 minutes by default, 0 to 1440). A dropped SFTP connection is
+  opened again and a plain copy goes on from the bytes its temporary file already holds (a compressed or
+  encrypted file is written again whole); a Microsoft 365 upload goes on with its upload session; a VM
+  disk goes on from its last checkpoint. A download that receives nothing for 2 minutes, or a call with no
+  answer in 15, counts as the line dropped. Only failures of the line are waited for: a refused access or
+  a missing file is an error at once, and a busy Microsoft service (429, 503) gets its usual attempts.
+  Past the wait the run stops, and the next run goes on from there. A wait ends at once when the run is
+  stopped. Shares copied by robocopy keep their own retries (*In case of error*); *Restartable copies*
+  adds `/Z`, so a large file cut off by the network goes on where it stopped (with *Backup mode* `/ZB`
+  already does). The **bandwidth cap** (Mbit/s, off by default) holds the job's SFTP, Microsoft 365 and
+  VM transfers under it, all threads together; with robocopy it becomes `/IPG` (a gap after each 64 KB
+  packet of each thread), approximate and below the cap on a slow line.
+
   A full destination stops the run: disk full or quota used up (errors 112, 39, 1295), or any
   other write error while less than 64 MB is free there (a full NAS may answer 1450,
   *insufficient system resources*). The run fails at once, without the retries that would fail
@@ -503,9 +580,32 @@ AGS-Copy.exe --run <job id>   ──┘   JSON lines, one request per connection
     passes are copying.
   - If the command line would grow past 30,000 characters (thousands of folders), the job falls
     back to a single process.
-- **Permissions**: everyone logged on can read the status (the tray). Every other request
-  (edit, run, simulate, read logs) needs an elevated administrator. The service checks this on
-  the process token at the other end of the pipe.
+- **Permissions**: everyone logged on can read the status (the tray) and the jobs, without the
+  text of their scripts. Every other request (edit, run, simulate, read logs) needs an elevated
+  administrator. The service checks this on the token of the pipe connection itself, and the GUI
+  and `agscopy` send nothing until they know the other end of the pipe is the AGS-Copy service
+  (a program that created the pipe while the service was stopped gets no request).
+- **Security rules** the service keeps while it works as SYSTEM:
+  - names from a listing that Windows would read as something else (`..\`, `C:\`, `name:stream`,
+    a trailing dot, `CON`; an SFTP server on Linux allows them) are reported and skipped, never
+    used to build a path: nothing is written, moved or deleted outside the job's folders;
+  - a junction or link that a user who is not an administrator made in a local destination, in
+    place of it, in the versions folder or in a restore folder is never gone through (the item is
+    reported; deleting an extra that is a link removes only the link). Links that SYSTEM or the
+    administrators own (a disk mounted in a folder) are fine. Destinations users may write in stay
+    readable by them: the copies take the destination's permissions;
+  - a saved password (network folder, SFTP) is only sent to the server it was saved for: after
+    changing the server it must be typed again. In an export each sealed password carries its
+    server, and is not used if the job in the file now points elsewhere. Network accounts are
+    the exception: they go to any share they are chosen for;
+  - `%ProgramData%\AGS-Copy` made by a user before the installation (they would own it) is moved
+    aside to `AGS-Copy.untrusted-<date>` and made again;
+  - extra robocopy arguments cannot hold switches that could change the source or which
+    folders are copied (`/MOV`, `/MOVE`, `/M`, `/JOB`, `/SD`, `/DD`, `/NOSD`, `/NODD`), and file
+    exclusions cannot start with `/`;
+  - an encrypted file whose header asks for an unusual number of rounds is treated as written
+    with another password; a downloaded update must come from GitHub over https and match the
+    SHA-256 GitHub publishes.
 - Two shares of the **same server with different accounts** are a Windows limit (error 1219).
   Use the same account, or reach one of them by IP address.
 

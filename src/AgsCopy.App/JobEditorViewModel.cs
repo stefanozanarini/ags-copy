@@ -57,6 +57,8 @@ public sealed class EndpointViewModel : ObservableObject
             OnPropertyChanged(nameof(IsSftp));
             OnPropertyChanged(nameof(IsM365));
             OnPropertyChanged(nameof(IsNotM365));
+            OnPropertyChanged(nameof(IsAzureVm));
+            OnPropertyChanged(nameof(AzureVmText));
             OnPropertyChanged(nameof(IsUrl));
             OnPropertyChanged(nameof(M365Text));
             OnPropertyChanged(nameof(IsRemote));
@@ -105,7 +107,7 @@ public sealed class EndpointViewModel : ObservableObject
     }
 
     /// <summary>The account column of the lists.</summary>
-    public string AccountText => IsM365 ? M365Session.Name(_m365Account) ?? Loc.T("endpoint.m365.noaccount")
+    public string AccountText => IsM365 || IsAzureVm ? M365Session.Name(_m365Account) ?? Loc.T("endpoint.m365.noaccount")
         : !IsRemote ? Loc.T("endpoint.account.local")
         : IsNetwork && _netAccount != null ? NetworkSession.Name(_netAccount) ?? Loc.T("net.account.unknown")
         : IsNetwork && !HasOwnAccount && _sharedAccount != null ? Loc.F("endpoint.account.shared", _sharedAccount)
@@ -175,7 +177,8 @@ public sealed class EndpointViewModel : ObservableObject
     }
 
     /// <summary>The row of the source list.</summary>
-    public string Title => _path.Trim().Length == 0 ? Loc.T("sources.new") : IsM365 ? M365Label : PathUtil.NormalizeDir(_path);
+    public string Title => _path.Trim().Length == 0 ? Loc.T("sources.new") : IsM365 ? M365Label
+        : AzureVmLocation.TryParse(_path) is { } vm ? vm.Describe() : PathUtil.NormalizeDir(_path);
 
     public bool IsLocal => !IsRemote;
     public bool IsSftp => PathUtil.IsSftp(_path);
@@ -184,7 +187,9 @@ public sealed class EndpointViewModel : ObservableObject
     public bool IsRemote => IsNetwork || IsSftp;
 
     public bool IsM365 => PathUtil.IsM365(_path);
-    public bool IsNotM365 => !IsM365;
+    /// <summary>Neither Microsoft 365 nor an Azure VM: the account goes in user and password.</summary>
+    public bool IsNotM365 => !IsM365 && !IsAzureVm;
+    public bool IsAzureVm => PathUtil.IsAzureVm(_path);
     public bool IsUrl => PathUtil.IsUrl(_path);
 
     /// <summary>The library's name, while the path stays in the drive the picker chose.</summary>
@@ -192,6 +197,19 @@ public sealed class EndpointViewModel : ObservableObject
 
     public string M365Text => !IsM365 ? ""
         : Loc.F("endpoint.m365.where", M365Label, M365Session.Name(_m365Account) ?? Loc.T("endpoint.m365.noaccount"));
+
+    public string AzureVmText => AzureVmLocation.TryParse(_path) is not { } vm ? ""
+        : Loc.F("endpoint.azvm.where", vm.Describe(), vm.SubscriptionId, M365Session.Name(_m365Account) ?? Loc.T("endpoint.m365.noaccount"));
+
+    /// <summary>An Azure VM chosen in its window, with the app account that reaches it.</summary>
+    public void SetAzureVm(string accountId, string path)
+    {
+        _m365Account = accountId;
+        Path = path;
+        OnPropertyChanged(nameof(AzureVmText));
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(AccountText));
+    }
 
     /// <summary>A folder chosen in the Microsoft 365 picker.</summary>
     public void SetM365(string accountId, string driveId, string? driveName, string folderPath)
@@ -336,6 +354,12 @@ public sealed class EndpointViewModel : ObservableObject
     public JobEndpoint ToEndpoint()
     {
         var e = new JobEndpoint { Path = PathUtil.NormalizeDir(_path), HostKey = IsSftp ? _hostKey : null, Folder = Folder };
+        if (IsAzureVm)
+        {
+            e.Path = _path.Trim();
+            e.Account = _m365Account;
+            return e;
+        }
         if (IsM365)
         {
             e.Account = _m365Account;
@@ -419,6 +443,13 @@ public sealed class JobEditorViewModel : ObservableObject
         Sources = new ObservableCollection<EndpointViewModel>(job.Sources.Where(e => e.Path.Trim().Length > 0).Select(e => new EndpointViewModel(e)));
         Destinations = new ObservableCollection<EndpointViewModel>(job.Destinations.Where(e => e.Path.Trim().Length > 0).Select(e => new EndpointViewModel(e)));
         Sources.CollectionChanged += (_, _) => OnPropertyChanged(nameof(IsMultiSource));
+        // A source edited into an Azure VM, or out of one, shows or hides the VM options.
+        Sources.CollectionChanged += (_, e) =>
+        {
+            foreach (var x in e.NewItems?.OfType<EndpointViewModel>() ?? []) x.PropertyChanged += (_, _) => OnPropertyChanged(nameof(IsVmJob));
+            OnPropertyChanged(nameof(IsVmJob));
+        };
+        foreach (var x in Sources) x.PropertyChanged += (_, _) => OnPropertyChanged(nameof(IsVmJob));
         Destinations.CollectionChanged += (_, _) => OnPropertyChanged(nameof(IsMultiDestination));
         Sources.CollectionChanged += (_, _) => UpdateSharedAccounts();
         Destinations.CollectionChanged += (_, _) => UpdateSharedAccounts();
@@ -432,6 +463,9 @@ public sealed class JobEditorViewModel : ObservableObject
         _autoTune = o.AutoTune;
         Retries = o.Retries;
         RetryWaitSeconds = o.RetryWaitSeconds;
+        LineOutageMinutes = o.LineOutageMinutes;
+        BandwidthMbps = o.BandwidthMbps;
+        RestartableCopies = o.RestartableCopies;
         UnbufferedIO = o.UnbufferedIO;
         BackupMode = o.BackupMode;
         UseShadowCopy = o.UseShadowCopy;
@@ -444,6 +478,11 @@ public sealed class JobEditorViewModel : ObservableObject
         ScriptTimeout = job.Scripts.TimeoutMinutes;
         StopIfBeforeFails = job.Scripts.StopIfBeforeFails;
         VersionRetentionDays = o.VersionRetentionDays;
+        VmFullEvery = (int)job.Vm.FullEvery;
+        VmFullDays = job.Vm.FullDays;
+        VmFullWeekDay = ((int)job.Vm.FullWeekDay + 6) % 7;
+        VmFullMonthDay = job.Vm.FullMonthDay;
+        VmActiveFull = job.Vm.ActiveFull;
         ExcludeOlder = o.ExcludeOlder;
         SkipJunctions = o.SkipJunctions;
         FollowShareJunctions = o.FollowShareJunctions;
@@ -562,6 +601,42 @@ public sealed class JobEditorViewModel : ObservableObject
     }
 
     public bool IsMultiSource => Sources.Count > 1;
+
+    /// <summary>The job backs up an Azure VM: the VM options apply, the file ones mostly do not.</summary>
+    public bool IsVmJob => Sources.Any(s => s.IsAzureVm);
+
+    private int _vmFullEvery;
+
+    /// <summary>The combo's index: <see cref="AgsCopy.Core.Models.VmFullEvery"/>.</summary>
+    public int VmFullEvery
+    {
+        get => _vmFullEvery;
+        set
+        {
+            if (!Set(ref _vmFullEvery, value)) return;
+            OnPropertyChanged(nameof(VmEveryDays));
+            OnPropertyChanged(nameof(VmEveryWeek));
+            OnPropertyChanged(nameof(VmEveryMonth));
+        }
+    }
+
+    public bool VmEveryDays => _vmFullEvery == (int)AgsCopy.Core.Models.VmFullEvery.Days;
+    public bool VmEveryWeek => _vmFullEvery == (int)AgsCopy.Core.Models.VmFullEvery.Weekly;
+    public bool VmEveryMonth => _vmFullEvery == (int)AgsCopy.Core.Models.VmFullEvery.Monthly;
+
+    public IReadOnlyList<string> VmFullEveryNames { get; } =
+        [Loc.T("options.vm.every.days"), Loc.T("options.vm.every.weekly"), Loc.T("options.vm.every.monthly")];
+
+    public int VmFullDays { get; set; } = 7;
+
+    /// <summary>The combo's index, Monday first.</summary>
+    public int VmFullWeekDay { get; set; } = 6;
+
+    public IReadOnlyList<string> WeekDayNames { get; } =
+        Enumerable.Range(0, 7).Select(i => Loc.Culture.DateTimeFormat.GetDayName((DayOfWeek)((i + 1) % 7))).ToList();
+
+    public int VmFullMonthDay { get; set; } = 1;
+    public bool VmActiveFull { get; set; }
     public bool IsMultiDestination => Destinations.Count > 1;
 
     public bool IsDestination(EndpointViewModel e) => Destinations.Contains(e);
@@ -662,6 +737,9 @@ public sealed class JobEditorViewModel : ObservableObject
 
     public int Retries { get; set; }
     public int RetryWaitSeconds { get; set; }
+    public int LineOutageMinutes { get; set; }
+    public double BandwidthMbps { get; set; }
+    public bool RestartableCopies { get; set; }
     public bool UnbufferedIO { get; set; }
     public bool BackupMode { get; set; }
     public bool UseShadowCopy { get; set; }
@@ -861,6 +939,9 @@ public sealed class JobEditorViewModel : ObservableObject
         o.AutoTune = _autoTune;
         o.Retries = Retries;
         o.RetryWaitSeconds = RetryWaitSeconds;
+        o.LineOutageMinutes = LineOutageMinutes;
+        o.BandwidthMbps = BandwidthMbps;
+        o.RestartableCopies = RestartableCopies;
         o.UnbufferedIO = UnbufferedIO;
         o.BackupMode = BackupMode;
         o.UseShadowCopy = UseShadowCopy;
@@ -880,6 +961,14 @@ public sealed class JobEditorViewModel : ObservableObject
             StopIfBeforeFails = StopIfBeforeFails,
         };
         o.VersionRetentionDays = VersionRetentionDays;
+        job.Vm = new VmBackupOptions
+        {
+            FullEvery = (AgsCopy.Core.Models.VmFullEvery)Math.Clamp(VmFullEvery, 0, 2),
+            FullDays = VmFullDays,
+            FullWeekDay = (DayOfWeek)((Math.Clamp(VmFullWeekDay, 0, 6) + 1) % 7),
+            FullMonthDay = VmFullMonthDay,
+            ActiveFull = VmActiveFull,
+        };
         o.ExcludeOlder = ExcludeOlder;
         o.SkipJunctions = SkipJunctions;
         o.DeleteExtrasFirst = _deleteExtrasFirst;

@@ -13,6 +13,9 @@
         permission Sites.Selected, with write access to the -Sites and read access to the -ReadSites;
         with -AllSites instead, Sites.ReadWrite.All and Files.ReadWrite.All on every site and OneDrive
         (Sites.Read.All and Files.Read.All with -ReadOnly);
+      - with -AzureVm (and -AppOnly): creates in the -Subscription the role "AGS-Copy VM backup" (read VMs
+        and disks; create, read, open and delete snapshots, nothing else) and gives it to the app on each of
+        the -ResourceGroups, for backups of Azure VMs. That part needs the Az.Accounts module;
       - prints the tenant ID, client ID and certificate thumbprint to enter in AGS-Copy
         (Microsoft 365... > Add account).
     Running it again is safe: what is already there is kept.
@@ -26,6 +29,9 @@
 .EXAMPLE
     .\register-m365-app.ps1 -TenantId contoso.onmicrosoft.com -AppOnly -Sites https://contoso.sharepoint.com/sites/backup -ReadSites https://contoso.sharepoint.com/sites/finance
     App-only access: writes into the backup site, only reads the finance site (a job source).
+.EXAMPLE
+    .\register-m365-app.ps1 -TenantId contoso.onmicrosoft.com -AppOnly -AzureVm -Subscription 00000000-0000-0000-0000-000000000000 -ResourceGroups rg-prod
+    App-only access for backups of the VMs of the resource group rg-prod.
 #>
 param(
     [string]$TenantId,
@@ -41,7 +47,11 @@ param(
     [switch]$ReadOnly,
     [int]$CertificateYears = 2,
     # Replaces the app's certificates with a new one (they cannot be read back to be kept).
-    [switch]$NewCertificate
+    [switch]$NewCertificate,
+    # Backups of Azure VMs: the role on the -ResourceGroups of the -Subscription.
+    [switch]$AzureVm,
+    [string]$Subscription,
+    [string[]]$ResourceGroups = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,8 +65,14 @@ if (($Sites.Count -gt 0 -or $ReadSites.Count -gt 0 -or $AllSites) -and -not $App
 if ($ReadOnly -and $Sites.Count -gt 0) {
     throw '-ReadOnly gives no write access: list the sites in -ReadSites, not -Sites.'
 }
-if ($AppOnly -and -not $AllSites -and $Sites.Count -eq 0 -and $ReadSites.Count -eq 0) {
+if ($AppOnly -and -not $AzureVm -and -not $AllSites -and $Sites.Count -eq 0 -and $ReadSites.Count -eq 0) {
     throw 'App-only access needs the sites it may reach: -Sites and/or -ReadSites, or -AllSites for all of them.'
+}
+if ($AzureVm -and (-not $AppOnly -or -not $Subscription -or $ResourceGroups.Count -eq 0)) {
+    throw '-AzureVm needs -AppOnly (backups run with the certificate), -Subscription and -ResourceGroups.'
+}
+if ($AzureVm -and -not (Get-Module -ListAvailable -Name Az.Accounts)) {
+    throw 'Install the module first: Install-Module Az.Accounts -Scope CurrentUser'
 }
 if ($AppOnly) {
     $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -91,7 +107,7 @@ function ScopeId($value) { ($graph.oauth2PermissionScopes | Where-Object { $_.va
 function RoleId($value) { ($graph.appRoles | Where-Object { $_.value -eq $value }).id }
 
 $Roles = @()
-if ($AppOnly) {
+if ($AppOnly -and ($AllSites -or $Sites.Count -gt 0 -or $ReadSites.Count -gt 0)) {
     $Roles = if (-not $AllSites) { @('Sites.Selected') }
              elseif ($ReadOnly) { @('Sites.Read.All', 'Files.Read.All') }
              else { @('Sites.ReadWrite.All', 'Files.ReadWrite.All') }
@@ -194,6 +210,63 @@ function GrantSite($url, $role) {
 }
 foreach ($url in $Sites) { GrantSite $url 'write' }
 foreach ($url in $ReadSites) { GrantSite $url 'read' }
+
+# --- Azure VMs: a role that reads VMs and disks and handles snapshots, on each resource group --
+if ($AzureVm) {
+    Import-Module Az.Accounts
+    Connect-AzAccount -Tenant $TenantId -Subscription $Subscription | Out-Null
+    function Arm($Method, $Path, $Body) {
+        $call = @{ Method = $Method; Path = "$Path" }
+        if ($null -ne $Body) { $call.Payload = ConvertTo-Json -InputObject $Body -Depth 10 }
+        $r = Invoke-AzRestMethod @call
+        if ($r.StatusCode -ge 300) { throw "$Method $Path`: $($r.StatusCode) $($r.Content)" }
+        if ($r.Content) { $r.Content | ConvertFrom-Json } else { $null }
+    }
+    $sub = "/subscriptions/$Subscription"
+    $scopes = @($ResourceGroups | ForEach-Object { "$sub/resourceGroups/$_" })
+    $roleName = 'AGS-Copy VM backup'
+    $filter = [uri]::EscapeDataString("roleName eq '$roleName'")
+    $role = (Arm GET "$sub/providers/Microsoft.Authorization/roleDefinitions?`$filter=$filter&api-version=2022-04-01").value | Select-Object -First 1
+    $roleId = if ($role) { $role.name } else { [guid]::NewGuid().ToString() }
+    $assignable = @($scopes)
+    if ($role) { $assignable = @($role.properties.assignableScopes) + $scopes | Select-Object -Unique }
+    Arm PUT "$sub/providers/Microsoft.Authorization/roleDefinitions/$roleId`?api-version=2022-04-01" @{
+        properties = @{
+            roleName         = $roleName
+            description      = 'AGS-Copy: backs up Azure VMs from snapshots of their disks. Reads VMs and disks; creates, reads, opens and deletes snapshots.'
+            type             = 'CustomRole'
+            assignableScopes = @($assignable)
+            permissions      = @(@{ actions = @(
+                'Microsoft.Compute/virtualMachines/read',
+                'Microsoft.Compute/disks/read',
+                'Microsoft.Compute/snapshots/read',
+                'Microsoft.Compute/snapshots/write',
+                'Microsoft.Compute/snapshots/delete',
+                'Microsoft.Compute/snapshots/beginGetAccess/action',
+                'Microsoft.Compute/snapshots/endGetAccess/action',
+                'Microsoft.Resources/subscriptions/resourceGroups/read'
+            ); notActions = @() })
+        }
+    } | Out-Null
+    $definitionId = "$sub/providers/Microsoft.Authorization/roleDefinitions/$roleId"
+    foreach ($scope in $scopes) {
+        $existing = (Arm GET "$scope/providers/Microsoft.Authorization/roleAssignments?`$filter=principalId eq '$($sp.id)'&api-version=2022-04-01").value |
+            Where-Object { $_.properties.roleDefinitionId -eq $definitionId -and $_.properties.scope -eq $scope }
+        if (-not $existing) {
+            # A role just created may take a moment to be usable.
+            for ($i = 0; ; $i++) {
+                try {
+                    Arm PUT "$scope/providers/Microsoft.Authorization/roleAssignments/$([guid]::NewGuid())?api-version=2022-04-01" @{
+                        properties = @{ roleDefinitionId = $definitionId; principalId = $sp.id; principalType = 'ServicePrincipal' }
+                    } | Out-Null
+                    break
+                }
+                catch { if ($i -ge 6) { throw }; Start-Sleep -Seconds 10 }
+            }
+        }
+        Write-Host "Role '$roleName' on $scope"
+    }
+}
 
 Write-Host ''
 Write-Host 'Enter these in AGS-Copy, Microsoft 365... > Add account:' -ForegroundColor Green

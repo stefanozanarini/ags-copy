@@ -112,6 +112,13 @@ public sealed class ExportCredential
 {
     public string? Password { get; set; }
     public string? PrivateKey { get; set; }
+
+    /// <summary>
+    /// The machine the password is for (<see cref="PathUtil.HostOf"/>), sealed with it: someone who edits the
+    /// readable part of the file to point the job elsewhere does not get the password sent there. Null in files
+    /// from before 0.5.22.
+    /// </summary>
+    public string? Host { get; set; }
 }
 
 /// <summary>Text encrypted with a password: PBKDF2-SHA256, then AES-256-GCM.</summary>
@@ -162,7 +169,7 @@ public sealed class SealedSecrets
     }
 
     private static byte[] Key(string password, byte[] salt, int rounds) =>
-        Rfc2898DeriveBytes.Pbkdf2(password, salt, Math.Max(rounds, 1000), HashAlgorithmName.SHA256, 32);
+        Rfc2898DeriveBytes.Pbkdf2(password, salt, Math.Clamp(rounds, 100_000, 2_000_000), HashAlgorithmName.SHA256, 32);
 
     [JsonIgnore]
     public bool IsValid => Kdf == "pbkdf2-sha256" && Rounds > 0 && Salt.Length > 0 && Data.Length >= 0;

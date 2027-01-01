@@ -32,7 +32,7 @@ public sealed record SftpLocation(string Host, int Port, string RemotePath)
 
     /// <summary>Remote path of an item below this location ("" = the location itself).</summary>
     public string Resolve(string relative) =>
-        relative.Length == 0 ? RemotePath : (RemotePath == "/" ? "/" : RemotePath + "/") + relative.Replace('\\', '/').Trim('/');
+        relative.Length == 0 ? RemotePath : (RemotePath == "/" ? "/" : RemotePath + "/") + Sync.SyncPath.Remote(relative);
 
     public override string ToString() =>
         PathUtil.SftpScheme + (Host.Contains(':') ? $"[{Host}]" : Host) + (Port == DefaultPort ? "" : ":" + Port) + RemotePath;

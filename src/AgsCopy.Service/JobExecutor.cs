@@ -4,6 +4,7 @@ using ManagementException = System.Management.ManagementException;
 using System.Diagnostics;
 using System.Text;
 using AgsCopy.Core;
+using AgsCopy.Core.Addons;
 using AgsCopy.Core.Credentials;
 using AgsCopy.Core.Ipc;
 using AgsCopy.Core.Models;
@@ -165,7 +166,7 @@ public sealed class RunningJob
 
 /// <summary>Runs, previews and checks jobs.</summary>
 public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStore reports, ServiceSettings settings, M365Accounts m365, NetworkAccounts network,
-    ILogger<JobExecutor> log) : IHostedService
+    VmMounts vmMounts, Addons addons, ILogger<JobExecutor> log) : IHostedService
 {
     private const int MaxExtraEntriesCounted = 200_000;
     private const long MaxLogBytes = 4 * 1024 * 1024;
@@ -211,6 +212,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             log.LogError(e, "Credentials of the jobs not moved to network accounts");
         }
         ShadowCopy.CleanupLeftovers(log);
+        // Add-ons this computer had before an upgrade come back in the background: no start waits for a download.
+        _ = Task.Run(() => addons.RestoreWantedAsync(CancellationToken.None));
         lock (_interruptionsLock)
         {
             try
@@ -322,6 +325,12 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             }
             rj.SetPhase("activity.phase.connect");
             leases.AddRange(await ConnectWaitingAsync(job, rj, notes, lang, ct));
+            if (job.Sources.Count > 0 && job.Sources[0].IsAzureVm)
+            {
+                rj.SetPhase(null);
+                await Task.Run(() => BackupAzureVm(job, rj, Path.Combine(logDir, $"{stamp}-vm.part"), parts, notes, lang, ct), ct);
+                return;
+            }
             if (record.Trigger == RunTrigger.Verify)
             {
                 rj.SetPhase(null);
@@ -617,6 +626,9 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         public bool Engine { get; set; }
         public Func<ISourceStore>? OpenSource { get; set; }
         public Func<ITargetStore>? OpenTarget { get; set; }
+
+        /// <summary>The run's patience with a line that drops, set once the engine's log is open; none before (planning, checks).</summary>
+        public LinePolicy Line { get; set; } = LinePolicy.None;
         public int Threads { get; set; }
         /// <summary>Folders the engine reads at the same time.</summary>
         public int Walkers { get; set; }
@@ -642,6 +654,19 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         // Through DFS two different names can be the same folder: never copy a source into itself.
         if ((part.Source.IsNetwork || part.Destination.IsNetwork) && PathUtil.Overlaps(DfsClient.Resolve(src), DfsClient.Resolve(dst)))
             throw new ServiceException(Loc.Fl(lang, "err.overlap.dfs", src, dst));
+        // A junction a user made in place of the destination (or a folder above it) would have SYSTEM write and,
+        // for a mirror, delete wherever it points.
+        if (!part.Destination.IsUrl && LinkGuard.Applies(dst) && Directory.Exists(dst))
+        {
+            try
+            {
+                LinkGuard.CheckAll(dst);
+            }
+            catch (UntrustedLinkException e)
+            {
+                throw new ServiceException(Loc.Fl(lang, "err.dest.link", e.Path));
+            }
+        }
         // A destination already full would fail every file, each after its retries.
         if (!part.Destination.IsUrl && DiskSpace.Free(dst) is { } free && free < DiskSpace.FullBelow)
             throw new ServiceException(Loc.Fl(lang, "err.dest.full", dst, Fmt.Bytes(free, Loc.CultureOf(lang))));
@@ -725,8 +750,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         if (UsesEngine(part, dst, lang, out var engineNote))
         {
             notes.Add(label + engineNote);
-            run.OpenSource = SourceOpener(runJob, null, run.Src, lang, links);
-            run.OpenTarget = TargetOpener(part, null, dst, lang);
+            run.OpenSource = SourceOpener(runJob, null, run.Src, lang, links, () => run.Line);
+            run.OpenTarget = TargetOpener(part, null, dst, lang, () => run.Line);
             var threads = part.Options.Threads;
             if (part.Options.AutoTune) threads = AutoTune.Compute(await ResourceProbe.MeasureAsync(ct), true, 1).Threads;
             // Each worker holds its own connection: servers limit sessions, and disks seek.
@@ -910,6 +935,25 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             tasks.AddRange(planned.Select(t => (t, s, consoleSource)));
         }
 
+        // Robocopy writes (and a mirror deletes) through any junction it meets in the destination: those a user
+        // who is not an administrator made are left out, they and what the source would copy into them.
+        var links = LinkGuard.FindUntrusted(PathUtil.NormalizeDir(run.Dst), Versions.FolderName, ct);
+        if (links.Count > 0)
+        {
+            notes.Add(run.Label + Loc.Fl(lang, "run.dest.links", links.Count, string.Join(", ", links.Take(5))));
+            record.Outcome = Worse(record.Outcome, RunOutcome.Warning);
+            log.LogWarning("Job {Name}: links made by users left out of the destination: {Links}", part.Name, string.Join(", ", links));
+            for (var i = 0; i < tasks.Count; i++)
+            {
+                var t = tasks[i].Task;
+                var top = PathUtil.NormalizeDir(t.Destination).TrimEnd('\\') + "\\";
+                var excluded = links.Where(l => l.StartsWith(top, StringComparison.OrdinalIgnoreCase))
+                    .SelectMany(l => new[] { l, PathUtil.Combine(PathUtil.NormalizeDir(t.Source), l[top.Length..]) })
+                    .ToList();
+                if (excluded.Count > 0) tasks[i] = tasks[i] with { Task = t with { Excluded = excluded } };
+            }
+        }
+
         var first = parts.Count;
         var activities = new ProcessActivity[tasks.Count];
         var counters = new ProgressCounter[tasks.Count];
@@ -967,7 +1011,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
                 }
             }
 
-            var args = RobocopyArgs.Build(job, t.Source, t.Destination, t.Pass, false, parts[first + i].File, true, t.RootExcludedDirs);
+            var args = RobocopyArgs.Build(job, t.Source, t.Destination, t.Pass, false, parts[first + i].File, true, t.RootExcludedDirs, t.Excluded);
             lock (parts) parts[first + i] = parts[first + i] with { Command = "robocopy " + CommandLine.Join(args) };
 
             var counter = counters[i];
@@ -1047,19 +1091,20 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     }
 
     /// <param name="links">Links below a share source (DFS links, junctions), each read through its own path.</param>
-    private Func<ISourceStore> SourceOpener(CopyJob job, CopyJob? stored, string src, string? lang, IReadOnlyList<LinkedFolder>? links = null)
+    /// <param name="line">The run's patience with a line that drops, for Microsoft 365 calls (SFTP connections are opened again by the engine).</param>
+    private Func<ISourceStore> SourceOpener(CopyJob job, CopyJob? stored, string src, string? lang, IReadOnlyList<LinkedFolder>? links = null, Func<LinePolicy>? line = null)
     {
         // Like robocopy without /XJ, the engine then goes through junctions and symbolic links.
         var follow = !job.Options.SkipJunctions;
         return job.Source.IsSftp ? () => Sftp.Open(job.Source, stored?.Source, lang)
-            : job.Source.IsM365 ? () => m365.OpenSource(job.Source, lang)
+            : job.Source.IsM365 ? () => m365.OpenSource(job.Source, lang, line?.Invoke())
             : links is { Count: > 0 } ? () => new MountedSource(new LocalSource(src, follow, true), links.ToDictionary(l => l.Relative, l => (ISourceStore)new LocalSource(l.Path, follow, true)))
             : () => new LocalSource(src, follow, true);
     }
 
-    private Func<ITargetStore> TargetOpener(CopyJob job, CopyJob? stored, string dst, string? lang) =>
+    private Func<ITargetStore> TargetOpener(CopyJob job, CopyJob? stored, string dst, string? lang, Func<LinePolicy>? line = null) =>
         job.Destination.IsSftp ? () => Sftp.Open(job.Destination, stored?.Destination, lang)
-        : job.Destination.IsM365 ? () => m365.OpenTarget(job.Destination, lang)
+        : job.Destination.IsM365 ? () => m365.OpenTarget(job.Destination, lang, line?.Invoke())
         : () => new LocalTarget(dst);
 
     /// <summary>
@@ -1112,6 +1157,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             if (line.Split('\t') is [_, _, var path, ..])
                 lock (activity) activity.Current = path;
         }
+        run.Line = LinePolicy.ForJob(job.Options.LineOutageMinutes, ct, Log);
 
         // Room first: expired versions go before anything is copied.
         if (job.Options.KeepVersions)
@@ -1155,6 +1201,8 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
                 Retries = job.Options.Retries,
                 RetryWaitSeconds = job.Options.RetryWaitSeconds,
                 ExtrasFirst = job.Options.DeleteExtrasFirst && !job.Options.KeepVersions,
+                Line = run.Line,
+                Throttle = new Throttle(job.Options.BandwidthMbps),
             }, counter, Log, ct);
         }
         finally
@@ -1258,7 +1306,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     private static async Task<string> ListAsync(CopyJob job, RobocopyTask t, Action<string>? onLine, CancellationToken ct)
     {
         var listFile = Path.Combine(AppPaths.TempDir, $"list-{Guid.NewGuid():N}.log");
-        var args = RobocopyArgs.Build(job, t.Source, t.Destination, t.Pass, true, listFile, onLine != null, t.RootExcludedDirs);
+        var args = RobocopyArgs.Build(job, t.Source, t.Destination, t.Pass, true, listFile, onLine != null, t.RootExcludedDirs, t.Excluded);
         await RobocopyProcess.RunAsync(args, onLine, ct);
         return listFile;
     }
@@ -1294,7 +1342,10 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             try
             {
                 if (m.IsDirectory ? !Directory.Exists(m.DestinationPath) : !File.Exists(m.DestinationPath)) continue; // a new file
+                // Neither what moves nor where it goes may be behind a junction a user made.
+                if (LinkGuard.Applies(s.Dst)) LinkGuard.CheckBelow(s.Dst, m.DestinationPath);
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                if (LinkGuard.Applies(versionsRoot)) LinkGuard.CheckBelow(Path.GetDirectoryName(versionsRoot) ?? versionsRoot, Path.GetDirectoryName(target)!);
                 if (m.IsDirectory) Directory.Move(m.DestinationPath, target);
                 else File.Move(m.DestinationPath, target);
                 result.Count++;
@@ -1320,7 +1371,13 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             ct.ThrowIfCancellationRequested();
             try
             {
-                if (m.IsDirectory)
+                if (LinkGuard.Applies(s.Dst)) LinkGuard.CheckBelow(s.Dst, Path.GetDirectoryName(m.DestinationPath)!);
+                if (m.IsDirectory && new DirectoryInfo(m.DestinationPath) is { Exists: true } d && d.Attributes.HasFlag(FileAttributes.ReparsePoint) && LinkGuard.IsLink(d.FullName))
+                {
+                    Directory.Delete(m.DestinationPath); // the link only, never what it points to
+                    record.DirsExtra++;
+                }
+                else if (m.IsDirectory)
                 {
                     if (!Directory.Exists(m.DestinationPath)) continue;
                     // Copies keep the read-only attribute, which would stop the delete.
@@ -1356,6 +1413,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     {
         var root = new DirectoryInfo(Versions.Root(dst));
         if (!root.Exists || root.Attributes.HasFlag(FileAttributes.ReparsePoint)) return 0;
+        if (LinkGuard.Applies(dst) && LinkGuard.Untrusted(dst) != null) return 0;
         var removed = 0;
         var names = root.EnumerateDirectories().Where(d => !d.Attributes.HasFlag(FileAttributes.ReparsePoint)).Select(d => d.Name).ToList();
         foreach (var name in Versions.Expired(names, DateTime.Now, retentionDays))
@@ -1363,6 +1421,12 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             var dir = Path.Combine(root.FullName, name);
             try
             {
+                // Swapped for a link since it was listed: only the link goes.
+                if (LinkGuard.IsLink(dir))
+                {
+                    Directory.Delete(dir);
+                    continue;
+                }
                 // Copies keep the read-only attribute, which would stop the delete.
                 foreach (var f in new DirectoryInfo(dir).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
                     if (f.IsReadOnly) f.IsReadOnly = false;
@@ -1548,7 +1612,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     /// <summary>One folder level of a source or destination, for the layout preview. Only reads.</summary>
     public PathListResult ListPath(PathListRequest req, CopyJob? stored, string? lang)
     {
-        req.Endpoint = network.Apply(req.Endpoint, lang);
+        req.Endpoint = network.Apply(FromClient(req.Endpoint), lang);
         stored = stored == null ? null : network.Apply(stored, lang);
         if (req.Endpoint.IsSftp) return ListSftp(req, stored, lang);
         if (req.Endpoint.IsM365) return m365.ListPath(req, MaxListed, lang);
@@ -1612,7 +1676,10 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         try
         {
             var storedEndpoint = req.IsDestination ? StoredDestination(stored, req.Endpoint, -1) : StoredSource(stored, req.Endpoint, -1);
-            var client = Sftp.Connect(req.Endpoint, storedEndpoint, NullIfEmpty(req.Endpoint.HostKey), lang, out var hostKey);
+            // The key recorded for this host, when the editor did not send it: a stored password is only ever sent
+            // to the host it was saved for, and that host only once it shows the same key.
+            var expected = NullIfEmpty(req.Endpoint.HostKey) ?? (storedEndpoint?.Credential != null ? NullIfEmpty(storedEndpoint.HostKey) : null);
+            var client = Sftp.Connect(req.Endpoint, storedEndpoint, expected, lang, out var hostKey);
             using var store = new SftpStore(client, SftpLocation.TryParse(req.Endpoint.Path)!);
             if (store.Exists())
             {
@@ -1668,10 +1735,11 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
 
     public PathTestResult TestPath(PathTestRequest req, CopyJob? stored, string? lang)
     {
-        req.Endpoint = network.Apply(req.Endpoint, lang);
+        req.Endpoint = network.Apply(FromClient(req.Endpoint), lang);
         stored = stored == null ? null : network.Apply(stored, lang);
         if (req.Endpoint.IsSftp) return TestSftp(req, stored, lang);
         if (req.Endpoint.IsM365) return m365.Test(req, lang);
+        if (req.Endpoint.IsAzureVm) return m365.TestAzureVm(addons.RequireVm(lang), req, lang);
         var path = PathUtil.NormalizeDir(req.Endpoint.Path);
         if (!PathUtil.IsAbsolute(path))
             return new PathTestResult { Message = Loc.Tl(lang, req.IsDestination ? "val.destination" : "val.source") };
@@ -1819,6 +1887,70 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         return all;
     }
 
+    /// <summary>
+    /// An Azure VM's disks into the destination as .vhd files, from snapshots, by the VM add-on (<see cref="Addons"/>).
+    /// "Run now with a full check" starts a new week, which checks every block of the copy.
+    /// </summary>
+    private void BackupAzureVm(CopyJob job, RunningJob rj, string partFile, List<(string Label, string Command, string File)> parts,
+        List<string> notes, string? lang, CancellationToken ct)
+    {
+        var record = rj.Record;
+        var culture = Loc.CultureOf(lang);
+        var location = AzureVmLocation.TryParse(job.Sources[0].Path) ?? throw new ServiceException(Loc.Tl(lang, "val.source"));
+        var dst = PathUtil.NormalizeDir(job.Destinations[0].Path);
+        if (vmMounts.IsMounted(job.Id)) throw new ServiceException(Loc.Tl(lang, "err.vm.mounted"));
+        var addon = addons.RequireVm(lang);
+        var armToken = m365.ArmToken(job.Sources[0].Account, lang);
+        parts.Add(("vm", Loc.Fl(lang, "run.azvm.cmd", location.Describe(), addon.Folder(dst, location)), partFile));
+        using var writer = new StreamWriter(partFile, false, new UTF8Encoding(true));
+        void Log(string line)
+        {
+            lock (writer) writer.WriteLine($"{DateTime.Now:HH:mm:ss}  {line}");
+            rj.Line(line);
+        }
+
+        var counter = new ProgressCounter(dst);
+        lock (rj.Counters) rj.Counters.Add(counter);
+        var threads = Math.Clamp(job.Options.Threads, 1, 16);
+        var activity = rj.AddProcess("vm", location.Describe(), dst, counter);
+        activity.Threads = threads;
+        activity.State = ProcessState.Copying;
+        activity.StartedUtc = DateTime.UtcNow;
+        try
+        {
+            var r = addon.Backup(new VmBackupRequest
+            {
+                Vm = location,
+                Destination = dst,
+                JobTag = job.Id.ToString("N"),
+                ArmToken = armToken,
+                RetentionDays = job.Options.VersionRetentionDays,
+                Threads = threads,
+                NewWeekNow = rj.FullCheck,
+                Schedule = job.Vm,
+                LineOutageMinutes = job.Options.LineOutageMinutes,
+                BandwidthMbps = job.Options.BandwidthMbps,
+                Log = Log,
+                Progress = n => counter.AddFile(n),
+            }, ct);
+            Log($"{r.Kind}: {r.BytesChanged} bytes written, {r.BytesDownloaded} downloaded, {r.BlocksRepaired} blocks repaired, {r.WeeksRemoved} weeks removed");
+            record.BytesCopied = r.BytesChanged;
+            notes.Add(Loc.Fl(lang, "run.azvm." + r.Kind, Fmt.Bytes(r.BytesChanged, culture), Fmt.Bytes(r.BytesDownloaded, culture)));
+            if (r.WeeksRemoved > 0) notes.Add(Loc.Fl(lang, "run.azvm.pruned", r.WeeksRemoved, job.Options.VersionRetentionDays));
+            notes.AddRange(r.Notes);
+            record.ExitCode = r.BlocksRepaired > 0 ? 1 : 0;
+            record.Outcome = r.BlocksRepaired > 0 || r.Notes.Count > 0 ? RunOutcome.Warning : RunOutcome.Success;
+        }
+        finally
+        {
+            lock (activity)
+            {
+                activity.State = ProcessState.Done;
+                activity.EndedUtc = DateTime.UtcNow;
+            }
+        }
+    }
+
     /// <summary>How many times a run tries its network folders, <see cref="ConnectWait"/> apart, before it fails.</summary>
     internal const int ConnectAttempts = 4;
     internal static readonly TimeSpan ConnectWait = TimeSpan.FromMinutes(5);
@@ -1896,12 +2028,30 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
     /// <summary>Likewise for a destination.</summary>
     internal static JobEndpoint? StoredDestination(CopyJob? stored, JobEndpoint e, int index) => Match(stored?.Destinations, e, index);
 
-    private static JobEndpoint? Match(IReadOnlyList<JobEndpoint>? saved, JobEndpoint e, int index)
+    /// <summary>
+    /// The saved endpoint whose stored password <paramref name="e"/> may use: only one on the same server (or SFTP
+    /// host and port). A password is never sent to a machine other than the one it was saved for: a changed
+    /// server needs it typed again.
+    /// </summary>
+    private static JobEndpoint? Match(IReadOnlyList<JobEndpoint>? all, JobEndpoint e, int index)
     {
-        if (saved == null) return null;
-        return saved.FirstOrDefault(s => string.Equals(PathUtil.NormalizeDir(s.Path), PathUtil.NormalizeDir(e.Path), StringComparison.OrdinalIgnoreCase))
+        if (all == null) return null;
+        var saved = all.Select(s => PathUtil.SameHost(s.Path, e.Path) ? s : null).ToList();
+        return saved.FirstOrDefault(s => s != null && string.Equals(PathUtil.NormalizeDir(s.Path), PathUtil.NormalizeDir(e.Path), StringComparison.OrdinalIgnoreCase))
             ?? (index >= 0 && index < saved.Count ? saved[index] : null)
-            ?? saved.FirstOrDefault(s => e.Credential != null && string.Equals(s.Credential?.UserName, e.Credential.UserName, StringComparison.OrdinalIgnoreCase));
+            ?? saved.FirstOrDefault(s => s != null && e.Credential != null && string.Equals(s.Credential?.UserName, e.Credential.UserName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// An endpoint as the GUI sent it, without encrypted secrets: those only ever come from what the service stored,
+    /// never from a client that could pass along a blob copied from another job.
+    /// </summary>
+    private static JobEndpoint FromClient(JobEndpoint e)
+    {
+        if (e.Credential is not { } c || (c.ProtectedPassword == null && c.ProtectedPrivateKey == null)) return e;
+        var copy = Json.Clone(e);
+        copy.Credential!.ProtectedPassword = copy.Credential.ProtectedPrivateKey = null;
+        return copy;
     }
 
     private static string PasswordFor(JobEndpoint e, JobEndpoint? stored, string? lang)

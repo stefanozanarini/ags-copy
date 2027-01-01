@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace AgsCopy.Core.Sync;
 
 /// <summary>A local or \\server\share folder (the share already connected by the caller).</summary>
@@ -8,14 +10,15 @@ public class LocalSource(string root, bool followLinks = false, bool reportLinks
     /// <summary>The folder as given (the service passes normalized Windows paths; tests pass Linux ones).</summary>
     protected string Root { get; } = root.Length > 3 ? root.TrimEnd('\\', '/') : root;
 
-    protected string Full(string relative) =>
-        relative.Length == 0 ? Root : Path.Combine(Root, relative.Replace('/', Path.DirectorySeparatorChar));
+    protected string Full(string relative) => SyncPath.Local(Root, relative);
 
-    public string Display(string relative) => Full(relative);
+    /// <summary>For logs and reports only, never to open anything: shows even a name <see cref="SyncPath.Local"/> refuses.</summary>
+    public string Display(string relative) =>
+        relative.Length == 0 ? Root : Path.Combine(Root, relative.Replace('/', Path.DirectorySeparatorChar));
 
     public bool Exists() => Directory.Exists(Full(""));
 
-    public IReadOnlyList<SyncEntry> List(string relative)
+    public virtual IReadOnlyList<SyncEntry> List(string relative)
     {
         // A larger buffer than the default 4 KB: a share then sends hundreds of names per round trip, not about forty.
         var options = new EnumerationOptions { AttributesToSkip = followLinks || reportLinks ? 0 : FileAttributes.ReparsePoint, IgnoreInaccessible = false, RecurseSubdirectories = false, BufferSize = 64 * 1024 };
@@ -39,34 +42,92 @@ public class LocalSource(string root, bool followLinks = false, bool reportLinks
 
 public sealed class LocalTarget(string root) : LocalSource(root), ITargetStore
 {
-    public void CreateDirectory(string relative) => Directory.CreateDirectory(Full(relative));
+    private readonly bool _guard = LinkGuard.Applies(root);
+
+    /// <summary>Folders found to be plain folders (or links the administrators made) this run: checked once.</summary>
+    private readonly ConcurrentDictionary<string, byte> _checked = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The path of an item, once the root and every folder between it and the item are known not to be links a user
+    /// made (<see cref="LinkGuard"/>); <paramref name="self"/> checks the item too, every time.
+    /// </summary>
+    private string Guarded(string relative, bool self = false)
+    {
+        var path = Full(relative);
+        if (!_guard) return path;
+        if (!_checked.ContainsKey("\0root"))
+        {
+            LinkGuard.CheckAll(Root);
+            _checked.TryAdd("\0root", 0);
+        }
+        var pending = new Stack<string>();
+        for (var p = SyncPath.Parent(relative); !string.IsNullOrEmpty(p) && !_checked.ContainsKey(p); p = SyncPath.Parent(p))
+            pending.Push(p);
+        while (pending.TryPop(out var p))
+        {
+            LinkGuard.Check(Full(p));
+            _checked.TryAdd(p, 0);
+        }
+        if (self && relative.Length > 0) LinkGuard.Check(path);
+        return path;
+    }
+
+    public override IReadOnlyList<SyncEntry> List(string relative)
+    {
+        // A folder swapped for a link after it was listed (a mirror deletes extras hours later) is not gone through.
+        Guarded(relative, self: true);
+        return base.List(relative);
+    }
+
+    public void CreateDirectory(string relative)
+    {
+        var path = Guarded(relative);
+        Directory.CreateDirectory(path);
+        // CreateDirectory does nothing on a link already there.
+        if (_guard)
+        {
+            LinkGuard.Check(path);
+            _checked.TryAdd(relative, 0);
+        }
+    }
 
     public bool FileExists(string relative) => File.Exists(Full(relative));
 
     public Stream Create(string relative) =>
-        new FileStream(Full(relative), FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
+        new FileStream(Guarded(relative, self: true), FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
 
     public void Replace(string from, string to)
     {
-        var target = new FileInfo(Full(to));
+        var target = new FileInfo(Guarded(to, self: true));
         if (target.Exists && target.IsReadOnly) target.IsReadOnly = false;
-        File.Move(Full(from), Full(to), overwrite: true);
+        File.Move(Guarded(from, self: true), target.FullName, overwrite: true);
     }
 
-    public void SetModified(string relative, DateTime utc) => File.SetLastWriteTimeUtc(Full(relative), utc);
+    public void SetModified(string relative, DateTime utc) => File.SetLastWriteTimeUtc(Guarded(relative, self: true), utc);
 
     public long? FreeSpace() => DiskSpace.Free(Root);
 
+    public Stream? OpenAppend(string relative, out long length)
+    {
+        // Checked like Create: a temporary file swapped for a user's link is not written through.
+        var file = new FileInfo(Guarded(relative, self: true));
+        length = file.Exists ? file.Length : 0;
+        return file.Exists ? new FileStream(file.FullName, FileMode.Append, FileAccess.Write, FileShare.None, 1 << 16) : null;
+    }
+
     public void Move(string relative, string newRelative)
     {
-        if (Directory.Exists(Full(relative))) Directory.Move(Full(relative), Full(newRelative));
-        else File.Move(Full(relative), Full(newRelative));
+        var from = Guarded(relative);
+        var to = Guarded(newRelative, self: true);
+        if (Directory.Exists(from)) Directory.Move(from, to);
+        else File.Move(from, to);
     }
 
     public void Delete(string relative, bool isDirectory)
     {
         // One request per item when nothing is in the way: over a share every extra one is a round trip.
-        var path = Full(relative);
+        // A link itself is deleted (both deletes below remove the link, never what it points to).
+        var path = Guarded(relative);
         if (isDirectory)
         {
             try
@@ -77,6 +138,12 @@ public sealed class LocalTarget(string root) : LocalSource(root), ITargetStore
             catch (IOException) when (Directory.Exists(path))
             {
                 // Not empty: what is left in it goes too.
+            }
+            // Swapped for a link meanwhile: the link goes, nothing it points to is touched.
+            if (LinkGuard.IsLink(path))
+            {
+                Directory.Delete(path);
+                return;
             }
             // Copies keep the read-only attribute, which would stop the delete.
             foreach (var f in new DirectoryInfo(path).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))

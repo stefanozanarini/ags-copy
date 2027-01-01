@@ -52,6 +52,16 @@ public static class JobValidator
             CheckCredential(sources[i], T("val.cred.source"));
             CheckSftp(sources[i], "source");
             CheckM365(sources[i], "source");
+            if (sources[i].IsAzureVm && string.IsNullOrEmpty(sources[i].Account)) errors.Add(T("val.azvm.account"));
+        }
+        // An Azure VM is backed up alone, into one folder on a disk or a share: its snapshots follow that copy.
+        if (sources.Any(s => s.IsAzureVm) && (sources.Count > 1 || destinations.Count > 1 || destinations.Any(d => d.IsUrl)))
+            errors.Add(T("val.azvm.alone"));
+        if (destinations.Any(d => d.IsAzureVm)) errors.Add(T("val.azvm.destination"));
+        if (sources.Any(s => s.IsAzureVm))
+        {
+            if (job.Vm.FullDays is < 1 or > VmBackupOptions.MaxFullDays) errors.Add(T("val.vm.fulldays"));
+            if (job.Vm.FullMonthDay is < 1 or > 31) errors.Add(T("val.vm.monthday"));
         }
         if (job.MultiSource) CheckFolders();
 
@@ -61,9 +71,13 @@ public static class JobValidator
         if (o.Threads is < 1 or > CopyOptions.MaxThreads) errors.Add(Loc.Fl(lang, "val.threads", CopyOptions.MaxThreads));
         if (o.Processes is < 1 or > CopyOptions.MaxProcesses) errors.Add(Loc.Fl(lang, "val.processes", CopyOptions.MaxProcesses));
         if (o.Retries < 0 || o.RetryWaitSeconds < 0) errors.Add(T("val.retries"));
+        if (o.LineOutageMinutes is < 0 or > CopyOptions.MaxLineOutageMinutes) errors.Add(T("val.lineoutage"));
+        if (o.BandwidthMbps is < 0 or > 100_000 || double.IsNaN(o.BandwidthMbps)) errors.Add(T("val.bandwidth"));
         if ((sources.Any(x => x.IsUrl) || destinations.Any(x => x.IsUrl)) && !string.IsNullOrWhiteSpace(o.ExtraArguments)) errors.Add(T("val.sftpargs"));
         if (RobocopyArgs.SourceWritingSwitches(o.ExtraArguments) is { Count: > 0 } forbidden)
             errors.Add(Loc.Fl(lang, "val.sourcewrite", string.Join(' ', forbidden)));
+        if (RobocopyArgs.ExcludedSwitches(o) is { Count: > 0 } switches)
+            errors.Add(Loc.Fl(lang, "val.exclude.switch", string.Join(' ', switches)));
 
         if (job.Scripts.TimeoutMinutes is < 1 or > JobScripts.MaxTimeoutMinutes && job.Scripts.Any)
             errors.Add(Loc.Fl(lang, "val.script.timeout", JobScripts.MaxTimeoutMinutes));

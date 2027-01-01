@@ -24,6 +24,15 @@ public sealed class SyncSettings
 
     /// <summary>Mirror: extras are deleted before the copies, to make room on a full destination.</summary>
     public bool ExtrasFirst { get; init; }
+
+    /// <summary>
+    /// A connection that drops (SFTP, Microsoft 365) is opened again as long as the line comes back within the
+    /// job's outage; the file it was copying goes on from where it stopped when it can. Past the outage the run stops.
+    /// </summary>
+    public LinePolicy Line { get; init; } = LinePolicy.None;
+
+    /// <summary>The job's bandwidth cap, shared by every copy thread.</summary>
+    public Throttle Throttle { get; init; } = Throttle.Off;
 }
 
 public sealed class SyncResult
@@ -622,8 +631,7 @@ public static class SyncEngine
         public Task CopyAsync(ChannelReader<SyncCopy> queue, int threads) =>
             Task.WhenAll(Enumerable.Range(0, Math.Max(1, threads)).Select(_ => Task.Factory.StartNew(() =>
             {
-                ISourceStore? source = null;
-                ITargetStore? target = null;
+                var stores = new Connections(openSource, openTarget, settings.Line);
                 try
                 {
                     while (queue.WaitToReadAsync(ct).AsTask().GetAwaiter().GetResult())
@@ -634,35 +642,46 @@ public static class SyncEngine
                             // Found full by another thread, which is still asking for the free space before it
                             // stops the run: no further copy is started meanwhile.
                             if (Volatile.Read(ref _full) == 1) throw new OperationCanceledException(ct);
-                            // Connections are opened by the threads that get work, not before.
-                            source ??= openSource();
-                            target ??= openTarget();
-                            CopyOne(source, target, c);
+                            CopyOne(stores, c);
                         }
                     }
                 }
                 finally
                 {
-                    source?.Dispose();
-                    target?.Dispose();
+                    stores.Dispose();
                 }
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
 
-        private void CopyOne(ISourceStore source, ITargetStore target, SyncCopy c)
+        private void CopyOne(Connections stores, SyncCopy c)
         {
-            bool ok = false, remade = false;
+            bool ok = false, remade = false, resume = false;
             long stored = 0;
+            var drops = 0;
+            var shown = c.Source.Relative;
             for (var attempt = 0; ; attempt++)
             {
+                // Connections are opened by the threads that get work, not before; again after the line dropped.
+                var (source, target) = stores.Open(c.Source.Relative);
+                shown = source.Display(c.Source.Relative);
                 try
                 {
                     // A file the index does not know is still kept as a version before it is replaced.
                     var overwrite = c.Overwrite || (trusted && settings.KeepVersions && target.FileExists(c.Target));
                     if (overwrite && settings.KeepVersions && !Archive(target, c.Target, VersionReason.Overwritten, false))
                         break; // never overwrite what could not be kept
-                    stored = Copy(source, target, c, settings.Encryption, ct);
+                    stored = Copy(source, target, c, settings.Encryption, settings.Throttle, resume, log, ct);
                     ok = true;
                     break;
+                }
+                // A line that keeps dropping during the same file: after so many times the file is an error like any other.
+                catch (Exception e) when (!ct.IsCancellationRequested && stores.CanWait && LinePolicy.IsLineDown(e) && ++drops <= MaxLineDrops)
+                {
+                    // The connection went with the line: opened again when the line is back (the wait stops the
+                    // run once the job's outage has passed), then the file goes on from where it stopped.
+                    log($"The line dropped while copying {source.Display(c.Source.Relative)}: {e.Message}");
+                    stores.Drop();
+                    resume = true;
+                    attempt--;
                 }
                 catch (Exception e) when (IsIo(e) && !ct.IsCancellationRequested)
                 {
@@ -691,7 +710,7 @@ public static class SyncEngine
                     }
                     // A file another program keeps open stays so for longer than the retries wait, and one
                     // moved or deleted from the source does not come back.
-                    if (attempt >= settings.Retries || IsLocked(e) || IsGone(e))
+                    if (attempt >= settings.Retries || IsLocked(e) || IsGone(e) || IsRefused(e))
                     {
                         Error(new CopyError(source.Display(c.Source.Relative), Code(e), "Copying File", e.Message));
                         break;
@@ -714,7 +733,7 @@ public static class SyncEngine
                 }
                 index?.Put(new SyncEntry(c.Target, false, c.Source.Size, c.Source.ModifiedUtc));
                 progress.AddFile(c.Source.Size);
-                log($"{(c.Overwrite ? "Newer" : "New File")}\t{c.Source.Size}\t{source.Display(c.Source.Relative)}{(c.Compressed || c.Encrypted ? "\t→ " + (c.Compressed ? Compression.Suffix : "") + (c.Encrypted ? AgsCrypt.Suffix : "") : "")}");
+                log($"{(c.Overwrite ? "Newer" : "New File")}\t{c.Source.Size}\t{shown}{(c.Compressed || c.Encrypted ? "\t→ " + (c.Compressed ? Compression.Suffix : "") + (c.Encrypted ? AgsCrypt.Suffix : "") : "")}");
             }
             else
             {
@@ -1028,14 +1047,59 @@ public static class SyncEngine
         }
     }
 
+    private const int MaxLineDrops = 20;
+
+    /// <summary>
+    /// One copy thread's connections: opened when first needed, dropped when the line goes, opened again when it
+    /// comes back within the job's outage (the wait throws once it has passed, which stops the run).
+    /// </summary>
+    private sealed class Connections(Func<ISourceStore> openSource, Func<ITargetStore> openTarget, LinePolicy line) : IDisposable
+    {
+        private ISourceStore? _source;
+        private ITargetStore? _target;
+
+        public bool CanWait => line.Outage > TimeSpan.Zero;
+
+        public (ISourceStore Source, ITargetStore Target) Open(string what)
+        {
+            if (_source == null || _target == null)
+            {
+                line.Run(() =>
+                {
+                    _source ??= openSource();
+                    _target ??= openTarget();
+                }, "connecting for " + what, Drop);
+            }
+            return (_source!, _target!);
+        }
+
+        public void Drop()
+        {
+            try { _source?.Dispose(); } catch (Exception e) when (IsIo(e) || LinePolicy.IsLineDown(e)) { }
+            try { _target?.Dispose(); } catch (Exception e) when (IsIo(e) || LinePolicy.IsLineDown(e)) { }
+            _source = null;
+            _target = null;
+        }
+
+        public void Dispose() => Drop();
+    }
+
+    /// <param name="resume">The line dropped during this file: what its temporary file holds is kept and the rest added, where that can be done.</param>
     /// <returns>The bytes written to the destination.</returns>
-    private static long Copy(ISourceStore source, ITargetStore target, SyncCopy c, CryptKey? key, CancellationToken ct)
+    private static long Copy(ISourceStore source, ITargetStore target, SyncCopy c, CryptKey? key, Throttle throttle, bool resume, Action<string> log, CancellationToken ct)
     {
         var temp = c.Target + TempSuffix;
         try
         {
+            // Plain copies only: a compressed or encrypted file is written again whole.
+            if (resume && !c.Compressed && !c.Encrypted && ResumeCopy(source, target, c, temp, throttle, log, ct) is { } resumed)
+            {
+                target.Replace(temp, c.Target);
+                target.SetModified(c.Target, c.Source.ModifiedUtc);
+                return resumed;
+            }
             long written;
-            using (var input = source.OpenRead(c.Source.Relative))
+            using (var input = throttle.Wrap(source.OpenRead(c.Source.Relative), ct))
             using (var output = new CountingStream(target.Create(temp)))
             {
                 // Compressed first, then encrypted: encrypted data does not compress.
@@ -1058,10 +1122,32 @@ public static class SyncEngine
             target.SetModified(c.Target, c.Source.ModifiedUtc);
             return written;
         }
-        catch
+        catch (Exception e) when (!LinePolicy.IsLineDown(e))
         {
-            try { target.Delete(temp, false); } catch (Exception e) when (IsIo(e)) { }
+            // With the line down the temporary file stays, for the copy to go on from it.
+            try { target.Delete(temp, false); } catch (Exception d) when (IsIo(d) || LinePolicy.IsLineDown(d)) { }
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Adds to a temporary file a dropped line left what the source has past it; null when that cannot be done
+    /// (no such file, a store that cannot append, a source that cannot seek), and the copy starts again.
+    /// </summary>
+    private static long? ResumeCopy(ISourceStore source, ITargetStore target, SyncCopy c, string temp, Throttle throttle, Action<string> log, CancellationToken ct)
+    {
+        var output = target.OpenAppend(temp, out var have);
+        if (output == null) return null;
+        using (output)
+        {
+            if (have <= 0 || have > c.Source.Size) return null;
+            using var input = source.OpenRead(c.Source.Relative);
+            if (!input.CanSeek) return null;
+            input.Seek(have, SeekOrigin.Begin);
+            log($"Going on from {have} bytes: {source.Display(c.Source.Relative)}");
+            using var capped = throttle.Wrap(input, ct);
+            capped.CopyToAsync(output, 1 << 16, ct).GetAwaiter().GetResult();
+            return have + (output.CanSeek ? output.Length - have : c.Source.Size - have);
         }
     }
 
@@ -1102,7 +1188,10 @@ public static class SyncEngine
     /// or that the account may not read fails again the same way, at once.
     /// </summary>
     public static bool IsTransient(Exception e) =>
-        IsIo(e) && e is not (UnauthorizedAccessException or DirectoryNotFoundException or FileNotFoundException or PathTooLongException);
+        IsIo(e) && !IsRefused(e) && e is not (UnauthorizedAccessException or DirectoryNotFoundException or FileNotFoundException or PathTooLongException);
+
+    /// <summary>A name or a link refused on purpose: the same at every attempt, reported at once.</summary>
+    public static bool IsRefused(Exception e) => e is UnsafeNameException or UntrustedLinkException;
 
     /// <summary>A stream written through, counting the bytes; closes the one it wraps.</summary>
     private sealed class CountingStream(Stream inner) : Stream

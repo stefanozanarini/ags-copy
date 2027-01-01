@@ -168,7 +168,7 @@ public class UpdateCheckTests
     private const string Latest = """
         {"tag_name":"v0.3.0","html_url":"https://github.com/stefanozanarini/ags-copy/releases/tag/v0.3.0","draft":false,"prerelease":false,
          "assets":[{"name":"AGS-Copy-0.3.0.zip","browser_download_url":"https://x/zip"},
-                   {"name":"AGS-Copy-0.3.0.msi","browser_download_url":"https://x/msi"}]}
+                   {"name":"AGS-Copy-0.3.0.msi","browser_download_url":"https://github.com/x/msi","digest":"sha256:ABCDEF"}]}
         """;
 
     [Fact]
@@ -177,8 +177,21 @@ public class UpdateCheckTests
         var u = Updates.UpdateCheck.Parse(Latest, new Version(0, 2, 9, 0));
         Assert.NotNull(u);
         Assert.Equal(new Version(0, 3, 0), u.Version);
-        Assert.Equal("https://x/msi", u.MsiUrl);
+        Assert.Equal("https://github.com/x/msi", u.MsiUrl);
         Assert.Equal("AGS-Copy-0.3.0.msi", u.MsiName);
+        Assert.Equal("abcdef", u.MsiSha256);
+    }
+
+    [Fact]
+    public void Packages_and_pages_outside_github_are_not_taken()
+    {
+        var u = Updates.UpdateCheck.Parse("""
+            {"tag_name":"v0.3.0","html_url":"file:///C:/Windows/System32/calc.exe",
+             "assets":[{"name":"AGS-Copy-0.3.0.msi","browser_download_url":"http://evil.example/msi"}]}
+            """, new Version(0, 2, 0));
+        Assert.NotNull(u);
+        Assert.Null(u.MsiUrl);
+        Assert.StartsWith("https://github.com/", u.PageUrl);
     }
 
     [Fact]

@@ -531,12 +531,182 @@ Check ($setup.ConfigFile -eq $configFile -and -not $setup.ConfigPassword -and $s
 $keyAcl = (Get-Acl 'HKLM:\SOFTWARE\AGS-Copy\Setup').GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique
 Check (@($keyAcl | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544' }).Count -eq 0) "the Setup key is for SYSTEM and Administrators only ($($keyAcl -join ', '))"
 
+Step 'Security: links users made, and a program posing as the service'
+$lnkSrc = "$work\lnk-src"; $lnkDst = "$work\lnk-dst"; $outside = "$work\lnk-outside"
+New-Item -ItemType Directory -Force "$lnkSrc\pwn", "$lnkSrc\fine", $lnkDst, $outside | Out-Null
+[IO.File]::WriteAllText("$lnkSrc\pwn\evil.txt", 'must not land outside')
+[IO.File]::WriteAllText("$lnkSrc\fine\ok.txt", 'fine')
+[IO.File]::WriteAllText("$outside\precious.txt", 'stays')
+# A junction owned by the Users group, as one a user who is not an administrator makes (mklink /J needs no privilege).
+function UserJunction($path, $target) {
+    New-Item -ItemType Junction -Path $path -Target $target | Out-Null
+    & icacls.exe $path /setowner '*S-1-5-32-545' /L | Out-Null
+    $LASTEXITCODE -eq 0
+}
+Check (UserJunction "$lnkDst\pwn" $outside) 'junction in the destination handed to the Users group'
+$ljob = Call 'jobs.save' @{
+    name = 'e2e-links'
+    source = @{ path = $lnkSrc }
+    destination = @{ path = $lnkDst }
+    mode = 'Mirror'
+    deletionConfirmed = $true
+    options = @{ useShadowCopy = $false; keepVersions = $true }
+}
+foreach ($n in 1, 2) {
+    $run = RunJob $ljob.id
+    Check (-not (Test-Path "$outside\evil.txt")) "run $($n): robocopy wrote nothing through the junction a user made"
+    Check ((Text "$outside\precious.txt") -eq 'stays') "run $($n): the mirror deleted nothing behind it"
+    Check ((Text "$lnkDst\fine\ok.txt") -eq 'fine') "run $($n): the rest copied"
+    Check ($run.outcome -eq 'Warning' -and $run.message -like '*junction*') "run $($n): the report names the link: $($run.outcome): $($run.message)"
+}
+Check (Test-Path "$lnkDst\pwn") 'the junction itself left in place'
+
+$users = "$work\lnk-users-dst"
+Check (UserJunction $users $outside) 'a destination that is itself a user''s junction'
+$ujob = Call 'jobs.save' @{ name = 'e2e-link-dest'; source = @{ path = $lnkSrc }; destination = @{ path = $users }; mode = 'Copy'; options = @{ useShadowCopy = $false } }
+$run = RunJob $ujob.id
+Check ($run.outcome -eq 'Failed' -and -not (Test-Path "$outside\fine")) "a destination that is a user's junction is not written: $($run.outcome): $($run.message)"
+
+$rt = "$work\lnk-restore"
+New-Item -ItemType Directory -Force $rt | Out-Null
+Check (UserJunction "$rt\fine" $outside) 'junction in the restore folder handed to the Users group'
+$op = Call 'restore.start' @{ jobId = $ljob.id; items = @('fine'); target = $rt; overwrite = $true }
+WaitFor { -not (Call 'restore.status' @{ id = $op.id }).running } 120 'the restore' | Out-Null
+$r = Call 'restore.status' @{ id = $op.id }
+Check (-not (Test-Path "$outside\ok.txt")) "a restore writes nothing through a user's junction ($($r.files) files, $($r.errorCount) errors $($r.error))"
+
+# While the service is stopped any program may create its pipe: agscopy must send it nothing.
+Stop-Service 'AGS-Copy-Watchdog'
+Stop-Service 'AGS-Copy'
+$fake = [System.IO.Pipes.NamedPipeServerStream]::new('AgsCopy.Service.v1', [System.IO.Pipes.PipeDirection]::InOut, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous)
+$connected = $fake.WaitForConnectionAsync()
+$r = AgsCli status
+$sent = 0
+try {
+    if ($connected.Wait(3000)) { $buf = [byte[]]::new(64); $read = $fake.ReadAsync($buf, 0, 64); if ($read.Wait(3000)) { $sent = $read.Result } }
+}
+catch { } # the client hung up: nothing to read
+Check ($r.code -ne 0 -and $r.out -match 'not the service|il servizio') "agscopy refuses a pipe the service does not own: exit $($r.code) $($r.out.Trim())"
+Check ($sent -eq 0) "nothing was sent to it ($sent bytes)"
+# The service started while the name is taken gets its pipe once the program lets go.
+Start-Service 'AGS-Copy'
+Start-Sleep -Seconds 6
+$fake.Dispose()
+# agscopy connects at Identification level, like the GUI: its first request after the start must pass the admin check.
+WaitFor { (AgsCli status).code -eq 0 } 60 'agscopy to reach the service after the impostor closed' | Out-Null
+$r = AgsCli run e2e-links --wait
+Check ($r.code -in 0, 1) "after a restart the first change from agscopy is allowed: exit $($r.code) $($r.out.Trim())"
+Start-Service 'AGS-Copy-Watchdog'
+
+# A junction an elevated administrator made (owned by Administrators) is still gone through.
+$adminSrc = "$work\lnk-admin-src"; $adminDst = "$work\lnk-admin-dst"; $adminTarget = "$work\lnk-admin-target"
+New-Item -ItemType Directory -Force "$adminSrc\mine", $adminDst, $adminTarget | Out-Null
+[IO.File]::WriteAllText("$adminSrc\mine\m.txt", 'through the administrator''s junction')
+New-Item -ItemType Junction -Path "$adminDst\mine" -Target $adminTarget | Out-Null
+$ajob = Call 'jobs.save' @{ name = 'e2e-admin-link'; source = @{ path = $adminSrc }; destination = @{ path = $adminDst }; mode = 'Copy'; options = @{ useShadowCopy = $false } }
+$run = RunJob $ajob.id
+Check ($run.outcome -eq 'Success' -and (Text "$adminTarget\m.txt") -like 'through*') "an administrator's junction is followed as before: $($run.outcome): $($run.message)"
+
+# Versions in a destination right below a drive root (C:\folder), the usual layout of a backup disk.
+$shallowSrc = "$work\shallow-src"; $shallow = 'C:\agscopy-e2e-shallow'
+New-Item -ItemType Directory -Force $shallowSrc | Out-Null
+[IO.File]::WriteAllText("$shallowSrc\v.txt", 'first')
+[IO.File]::WriteAllText("$shallowSrc\gone.txt", 'deleted later')
+$vjob = Call 'jobs.save' @{ name = 'e2e-shallow'; source = @{ path = $shallowSrc }; destination = @{ path = $shallow }; mode = 'Mirror'; deletionConfirmed = $true; options = @{ useShadowCopy = $false; keepVersions = $true } }
+$run = RunJob $vjob.id
+Start-Sleep -Seconds 2
+[IO.File]::WriteAllText("$shallowSrc\v.txt", 'second')
+Remove-Item "$shallowSrc\gone.txt"
+$run = RunJob $vjob.id
+$kept = @(Get-ChildItem "$shallow\_AGS-Copy-Versions" -Directory -ErrorAction SilentlyContinue)
+Check ($run.outcome -eq 'Success' -and $kept.Count -eq 1 -and (Text "$($kept[0].FullName)\v.txt") -eq 'first' -and (Text "$($kept[0].FullName)\gone.txt") -eq 'deleted later') "versions kept right below a drive root: $($run.outcome): $($run.message)"
+Remove-Item -Recurse -Force $shallow -ErrorAction SilentlyContinue
+$viewer = @((Call 'jobs.list') | Where-Object { $_.name -eq 'e2e-encrypted' })
+# Its script is the failing one the import step gave it; what matters is that it is not the hidden text viewers get.
+Check ($viewer.Count -eq 1 -and $viewer[0].scripts.before -and $viewer[0].scripts.before -notlike 'rem (hidden*') "administrators still see the scripts ($($viewer.Count) jobs named e2e-encrypted, script before: $($viewer[0].scripts.before))"
+
+Step 'The Azure VM add-on installs only from the package of this version'
+$addons = "$env:ProgramFiles\AGS-Copy\addons"
+$vmAddon = ((AgsCli addon list --json).out | ConvertFrom-Json) | Where-Object { $_.name -eq 'vm' }
+Check (-not $vmAddon.installed -and $vmAddon.available) 'not installed by the MSI, installable by this build'
+Check (-not (Test-Path "$addons\vm")) 'no add-on folder after the installation'
+$addonZip = (Get-Item (Join-Path (Split-Path (Resolve-Path $Msi).Path) 'AGS-Copy-Addon-vm-*.zip')).FullName
+$forged = "$work\forged-addon.zip"
+Copy-Item $addonZip $forged
+[System.IO.File]::AppendAllText($forged, ' ')
+$r = AgsCli addon install vm --file $forged
+Check ($r.code -eq 4 -and -not (Test-Path "$addons\vm")) "a changed package is refused (exit $($r.code)): $($r.out.Trim())"
+$r = AgsCli addon install vm --file $addonZip
+Check ($r.code -eq 0) "installed from its zip: $($r.out.Trim())"
+$vmAddon = ((AgsCli addon list --json).out | ConvertFrom-Json) | Where-Object { $_.name -eq 'vm' }
+Check ($vmAddon.installed -and $vmAddon.wanted) "listed as installed ($($vmAddon.version)) and remembered for upgrades"
+# Only the bits that write: Modify and FullControl include reading, which Users and app packages have everywhere
+# in Program Files. Generic write and all (0x40000000, 0x10000000) come in rules that only folders below inherit.
+$writeBits = [long]([Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership') -bor 0x40000000 -bor 0x10000000
+$writers = (Get-Acl "$addons\vm").GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+    Where-Object { $_.AccessControlType -eq 'Allow' -and ([long]$_.FileSystemRights -band $writeBits) } |
+    ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique
+Check (@($writers | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', 'S-1-3-0' }).Count -eq 0) "only SYSTEM, Administrators and TrustedInstaller write the add-on ($($writers -join ', '))"
+
+Step 'An earlier point of a VM backup mounts through a differencing disk'
+# A real NTFS disk in a fixed VHD; the file is changed in the VHD itself, and the differencing disk
+# AGS-Copy writes holds the blocks as they were: Windows must mount it and read the old file.
+$vhdDir = "$work\vhd"
+New-Item -ItemType Directory -Force $vhdDir | Out-Null
+$parent = "$vhdDir\disk.vhd"
+# Not named DiskPart: PowerShell names ignore case, so the function would call itself instead of diskpart.exe.
+function Invoke-DiskPart($lines) {
+    Set-Content "$vhdDir\dp.txt" $lines -Encoding ascii
+    diskpart.exe /s "$vhdDir\dp.txt" | Out-Null
+    if ($LASTEXITCODE) { throw "diskpart failed: $lines" }
+}
+Invoke-DiskPart @("create vdisk file=`"$parent`" maximum=64 type=fixed", "select vdisk file=`"$parent`"", 'attach vdisk',
+    'create partition primary', 'format fs=ntfs quick label=E2EVM', 'assign letter=Q')
+$old = 'monday-' * 3000
+[System.IO.File]::WriteAllText('Q:\a.txt', $old)
+Invoke-DiskPart @("select vdisk file=`"$parent`"", 'detach vdisk')
+$raw = [System.IO.File]::ReadAllBytes($parent)
+$at = [System.Text.Encoding]::ASCII.GetString($raw).IndexOf($old)
+Check ($at -gt 0) "file data found in the VHD at $at"
+$start = [long]([math]::Floor($at / 4096) * 4096)
+$length = [int]([math]::Ceiling(($at + $old.Length) / 4096) * 4096 - $start)
+$before = [byte[]]::new($length)
+[Array]::Copy($raw, $start, $before, 0, $length)
+$new = [System.Text.Encoding]::ASCII.GetBytes('friday-' * 3000)
+$f = [System.IO.File]::OpenWrite($parent); $f.Seek($at, 'Begin') | Out-Null; $f.Write($new, 0, $new.Length); $f.Dispose()
+
+# Loaded from copies: a DLL of Program Files loaded here would keep this script running, and the uninstall
+# below would close it (Restart Manager) to free the file.
+$lib = "$work\lib"
+New-Item -ItemType Directory -Force $lib | Out-Null
+Copy-Item "$env:ProgramFiles\AGS-Copy\AgsCopy.Core.dll", "$addons\vm\AgsCopy.Vm.dll" $lib
+Add-Type -Path "$lib\AgsCopy.Core.dll"
+Add-Type -Path "$lib\AgsCopy.Vm.dll"
+$child = "$vhdDir\point.vhd"
+$blocks = [System.Collections.Generic.List[System.ValueTuple[long, byte[]]]]::new()
+$blocks.Add([System.ValueTuple[long, byte[]]]::new($start, $before))
+[AgsCopy.Vm.Vhd]::WriteDifferencing($child, $parent, $blocks)
+function ReadOnlyMount($image) {
+    $disk = Mount-DiskImage -ImagePath $image -Access ReadOnly -PassThru | Get-Disk
+    if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
+    $part = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Size -gt 1MB } | Select-Object -First 1
+    if (-not $part.DriveLetter) { $part | Add-PartitionAccessPath -AssignDriveLetter; $part = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber }
+    "$($part.DriveLetter):\"
+}
+$drive = ReadOnlyMount $parent
+Check ((Get-Content "$drive\a.txt" -Raw) -eq ('friday-' * 3000)) 'the latest point reads the new file'
+Dismount-DiskImage -ImagePath $parent | Out-Null
+$drive = ReadOnlyMount $child
+Check ((Get-Content "$drive\a.txt" -Raw) -eq $old) "the earlier point reads the file as it was ($drive)"
+Dismount-DiskImage -ImagePath $child | Out-Null
+
 Step 'Uninstall'
 $p = Start-Process msiexec.exe -ArgumentList "/x `"$((Resolve-Path $Msi).Path)`" /qn" -Wait -PassThru
 Check ($p.ExitCode -eq 0) "msiexec /x exit code $($p.ExitCode)"
 Check (-not (Get-Service 'AGS-Copy' -ErrorAction SilentlyContinue)) 'AGS-Copy service removed'
 Check (-not (Get-Service 'AGS-Copy-Watchdog' -ErrorAction SilentlyContinue)) 'watchdog service removed'
 Check (Test-Path "$env:ProgramData\AGS-Copy\jobs.json") 'jobs kept in ProgramData'
+Check (-not (Test-Path $addons)) 'the add-ons removed with AGS-Copy'
 
 if ($failures.Count -gt 0) {
     Write-Host "`n$($failures.Count) check(s) failed:" -ForegroundColor Red
@@ -544,3 +714,5 @@ if ($failures.Count -gt 0) {
     exit 1
 }
 Write-Host "`nAll end-to-end checks passed." -ForegroundColor Green
+# Said outright: otherwise the step ends with the exit code of the last program run (agscopy's 1 for a warning).
+exit 0

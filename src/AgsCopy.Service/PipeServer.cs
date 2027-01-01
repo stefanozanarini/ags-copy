@@ -1,7 +1,5 @@
-using System.ComponentModel;
 using System.IO.Pipes;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -9,7 +7,6 @@ using System.Text.Json;
 using AgsCopy.Core;
 using AgsCopy.Core.Ipc;
 using AgsCopy.Core.Models;
-using Microsoft.Win32.SafeHandles;
 
 namespace AgsCopy.Service;
 
@@ -22,6 +19,8 @@ public sealed class PipeServer(
     JobExecutor executor,
     Scheduler scheduler,
     RestoreManager restore,
+    VmMounts vmMounts,
+    Addons addons,
     M365Accounts m365,
     NetworkAccounts network,
     JobTransfer transfer,
@@ -32,8 +31,24 @@ public sealed class PipeServer(
     private static readonly string Version =
         Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
 
+    /// <summary>The longest request taken: a job import with its file is a few hundred KB.</summary>
+    private const int MaxRequestBytes = 16 * 1024 * 1024;
+
+    /// <summary>Requests served at once; a client that sends nothing, or reads nothing, is dropped after <see cref="IoTimeout"/>.</summary>
+    private const int MaxClients = 32;
+
+    private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(30);
+
+    private readonly SemaphoreSlim _clients = new(MaxClients);
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
+        // The first instance must be this service's own: a program that created the name while the service was
+        // stopped would otherwise get part of the connections (and what the GUI sends on them).
+        var owned = false;
+        // Loads what the admin check needs now, not while it impersonates a client (see ClientIsAdministrator).
+        using (var self = WindowsIdentity.GetCurrent())
+            _ = self.IsSystem | new WindowsPrincipal(self).IsInRole(WindowsBuiltInRole.Administrator) | self.IsAnonymous;
         while (!ct.IsCancellationRequested)
         {
             NamedPipeServerStream server;
@@ -41,11 +56,15 @@ public sealed class PipeServer(
             {
                 server = NamedPipeServerStreamAcl.Create(
                     Pipe.Name, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, Security());
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | (owned ? 0 : PipeOptions.FirstPipeInstance), 0, 0, Security());
+                owned = true;
             }
             catch (Exception e)
             {
-                log.LogError(e, "Cannot create the pipe");
+                if (!owned && e is UnauthorizedAccessException or IOException)
+                    log.LogError("The pipe {Pipe} already exists: another program created it, the GUI cannot reach the service until it is closed.", Pipe.Name);
+                else
+                    log.LogError(e, "Cannot create the pipe");
                 await Task.Delay(5000, ct);
                 continue;
             }
@@ -59,7 +78,22 @@ public sealed class PipeServer(
                 await server.DisposeAsync();
                 break;
             }
-            _ = Task.Run(() => HandleAsync(server, ct), ct);
+            if (!_clients.Wait(0))
+            {
+                await server.DisposeAsync(); // too many at once: the client gets no answer and tries again
+                continue;
+            }
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await HandleAsync(server, ct);
+                }
+                finally
+                {
+                    _clients.Release();
+                }
+            }, ct);
         }
     }
 
@@ -82,18 +116,18 @@ public sealed class PipeServer(
         var response = new PipeResponse();
         try
         {
-            using var reader = new StreamReader(server, Encoding.UTF8, false, 65536, leaveOpen: true);
-            var line = await reader.ReadLineAsync(ct);
+            var line = await ReadRequestAsync(server, ct);
             if (line == null) return;
             var request = JsonSerializer.Deserialize<PipeRequest>(line, Json.Options) ?? throw new ServiceException("Invalid request");
 
+            var admin = Commands.IsReadOnly(request.Command) ? ClientIsAdministrator(server, null) : ClientIsAdministrator(server, request.Command);
             if (!Commands.IsReadOnly(request.Command))
             {
-                if (!ClientIsAdministrator(server)) throw new ServiceException(Loc.Tl(request.Lang, "err.admin"));
+                if (!admin) throw new ServiceException(Loc.Tl(request.Lang, "err.admin"));
                 RememberLanguage(request.Lang);
             }
 
-            var payload = await DispatchAsync(request, ct);
+            var payload = await DispatchAsync(request, admin, ct);
             response.Ok = true;
             response.Payload = payload is null ? null : JsonSerializer.SerializeToElement(payload, Json.Options);
         }
@@ -113,18 +147,48 @@ public sealed class PipeServer(
 
         try
         {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(IoTimeout);
             var writer = new StreamWriter(server, new UTF8Encoding(false), 65536, leaveOpen: true);
-            await writer.WriteLineAsync(JsonSerializer.Serialize(response, Json.Options));
-            await writer.FlushAsync(ct);
-            server.WaitForPipeDrain();
+            await writer.WriteLineAsync(JsonSerializer.Serialize(response, Json.Options).AsMemory(), timeout.Token);
+            await writer.FlushAsync(timeout.Token);
+            // Until the client has read the answer; one that never reads is dropped (disposing ends the wait).
+            await Task.Run(server.WaitForPipeDrain, CancellationToken.None).WaitAsync(IoTimeout, ct);
         }
-        catch (IOException)
+        catch (Exception e) when (e is IOException or OperationCanceledException or TimeoutException)
         {
-            // The client went away.
+            // The client went away, or kept the connection without reading.
         }
     }
 
-    private async Task<object?> DispatchAsync(PipeRequest req, CancellationToken ct)
+    /// <summary>One line, at most <see cref="MaxRequestBytes"/>, within <see cref="IoTimeout"/>; null when the client sent nothing.</summary>
+    private static async Task<string?> ReadRequestAsync(NamedPipeServerStream server, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(IoTimeout);
+        var data = new MemoryStream();
+        var buffer = new byte[65536];
+        try
+        {
+            while (true)
+            {
+                var n = await server.ReadAsync(buffer, timeout.Token);
+                if (n == 0) break;
+                var end = Array.IndexOf(buffer, (byte)'\n', 0, n);
+                data.Write(buffer, 0, end < 0 ? n : end);
+                if (end >= 0) break;
+                if (data.Length > MaxRequestBytes) throw new ServiceException("Request too large");
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new ServiceException("Request not received in time");
+        }
+        if (data.Length == 0) return null;
+        return Encoding.UTF8.GetString(data.GetBuffer(), 0, (int)data.Length).TrimEnd('\r');
+    }
+
+    private async Task<object?> DispatchAsync(PipeRequest req, bool admin, CancellationToken ct)
     {
         var lang = req.Lang;
         T P<T>() => req.Payload is { } p ? p.Deserialize<T>(Json.Options) ?? throw new ServiceException("Missing payload") : throw new ServiceException("Missing payload");
@@ -136,7 +200,7 @@ public sealed class PipeServer(
                 return Status();
 
             case Commands.ListJobs:
-                return store.All().Select(JobStore.Sanitize).ToList();
+                return store.All().Select(j => admin ? JobStore.Sanitize(j) : JobStore.ForViewer(j)).ToList();
 
             case Commands.History:
                 return history.List(P<IdRequest>().Id, 100);
@@ -219,6 +283,36 @@ public sealed class PipeServer(
 
             case Commands.ResumeJobs:
                 return executor.ResumeInterrupted();
+
+            case Commands.VmPoints:
+            {
+                var id = P<IdRequest>().Id;
+                return await Task.Run(() => vmMounts.Points(id, lang), ct);
+            }
+
+            case Commands.VmMount:
+            {
+                var r = P<VmMountRequest>();
+                // The backup writes the disks a mount would hold open: one or the other.
+                if (executor.Running(r.Id) != null) throw new ServiceException(Loc.Tl(lang, "err.vm.running"));
+                return await Task.Run(() => vmMounts.MountPoint(r, lang), ct);
+            }
+
+            case Commands.AddonsList:
+                return addons.List();
+
+            case Commands.AddonInstall:
+            {
+                var r = P<AddonInstallRequest>();
+                return await addons.InstallAsync(r.Name, r.File, lang, ct);
+            }
+
+            case Commands.VmUnmount:
+            {
+                var id = P<IdRequest>().Id;
+                await Task.Run(() => vmMounts.Unmount(id), ct);
+                return null;
+            }
 
             case Commands.RestoreCancel:
                 return restore.Cancel(P<IdRequest>().Id);
@@ -373,40 +467,33 @@ public sealed class PipeServer(
     private ServiceStatus Status() => StatusBuilder.Build(store, history, executor, scheduler, Version);
 
     /// <summary>
-    /// Whether the process at the other end runs elevated as an administrator. Looking at its
-    /// process token avoids impersonating the client.
+    /// Whether the client runs as SYSTEM or elevated as an administrator, from the token of the connection itself
+    /// (clients connect at Identification level). A process id could meanwhile name another process: a client
+    /// that hands its connection to a child and exits frees its id for an elevated process.
     /// </summary>
-    private bool ClientIsAdministrator(NamedPipeServerStream server)
+    private bool ClientIsAdministrator(NamedPipeServerStream server, string? command)
     {
+        // While impersonating an Identification-level client the thread may open no file, so it may not load an
+        // assembly either: inside, only the token is taken (its types loaded beforehand, see ExecuteAsync); the
+        // groups are read after.
+        WindowsIdentity? identity = null;
+        bool admin;
         try
         {
-            if (!GetNamedPipeClientProcessId(server.SafePipeHandle, out var pid)) throw new Win32Exception();
-            using var process = OpenProcess(ProcessQueryLimitedInformation, false, pid);
-            if (process.IsInvalid) throw new Win32Exception();
-            if (!OpenProcessToken(process, TokenQuery | TokenDuplicate, out var token)) throw new Win32Exception();
-            using (token)
-            {
-                using var identity = new WindowsIdentity(token.DangerousGetHandle());
-                return identity.IsSystem || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
-            }
+            // The thread's token only: null when the impersonation did not take, never the service's own (SYSTEM).
+            server.RunAsClient(() => identity = WindowsIdentity.GetCurrent(ifImpersonating: true));
+            admin = identity is { IsAnonymous: false } && (identity.IsSystem || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator));
         }
         catch (Exception e)
         {
             log.LogWarning(e, "Cannot identify the pipe client");
             return false;
         }
+        finally
+        {
+            identity?.Dispose();
+        }
+        if (!admin && command != null) log.LogInformation("Refused {Command}: the pipe client is not an elevated administrator.", command);
+        return admin;
     }
-
-    private const uint ProcessQueryLimitedInformation = 0x1000;
-    private const uint TokenQuery = 0x0008;
-    private const uint TokenDuplicate = 0x0002;
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint processId);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint processId);
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);
 }

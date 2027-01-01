@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The Azure VM add-on: not in the MSI. The service downloads it when a VM job is first set up (agscopy addon
+    install vm), checks it against the SHA-256 its build pinned, and loads it from addons\vm. AgsCopy.Core and its
+    packages come from the service itself, so they are not copied here.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>AgsCopy.Vm</RootNamespace>
+    <AssemblyName>AgsCopy.Vm</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgsCopy.Core\AgsCopy.Core.csproj" Private="false" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+</Project>
