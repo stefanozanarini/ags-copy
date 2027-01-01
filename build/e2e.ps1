@@ -571,8 +571,13 @@ $before = [byte[]]::new($length)
 $new = [System.Text.Encoding]::ASCII.GetBytes('friday-' * 3000)
 $f = [System.IO.File]::OpenWrite($parent); $f.Seek($at, 'Begin') | Out-Null; $f.Write($new, 0, $new.Length); $f.Dispose()
 
-Add-Type -Path "$env:ProgramFiles\AGS-Copy\AgsCopy.Core.dll"
-Add-Type -Path "$addons\vm\AgsCopy.Vm.dll"
+# Loaded from copies: a DLL of Program Files loaded here would keep this script running, and the uninstall
+# below would close it (Restart Manager) to free the file.
+$lib = "$work\lib"
+New-Item -ItemType Directory -Force $lib | Out-Null
+Copy-Item "$env:ProgramFiles\AGS-Copy\AgsCopy.Core.dll", "$addons\vm\AgsCopy.Vm.dll" $lib
+Add-Type -Path "$lib\AgsCopy.Core.dll"
+Add-Type -Path "$lib\AgsCopy.Vm.dll"
 $child = "$vhdDir\point.vhd"
 $blocks = [System.Collections.Generic.List[System.ValueTuple[long, byte[]]]]::new()
 $blocks.Add([System.ValueTuple[long, byte[]]]::new($start, $before))
