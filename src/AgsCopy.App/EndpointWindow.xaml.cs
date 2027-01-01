@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using AgsCopy.Core.Ipc;
 using Microsoft.Win32;
 
@@ -30,6 +31,8 @@ public partial class EndpointWindow : Window
             : isNew ? "endpoint.source.new" : "endpoint.source.edit");
         HintText.Text = Loc.T(isDestination ? "destination.hint" : "source.hint");
         FolderPanel.Visibility = showFolder ? Visibility.Visible : Visibility.Collapsed;
+        // An Azure VM is only ever a source: its button shows there alone (bound to the window's Tag).
+        Tag = isDestination ? Visibility.Collapsed : Visibility.Visible;
         // The password box cannot be bound: show what was typed for this endpoint in this session.
         Loaded += async (_, _) =>
         {
@@ -78,6 +81,15 @@ public partial class EndpointWindow : Window
         var chosen = w.ShowDialog() == true ? w.Chosen : null;
         _ep.AccountsChanged();
         if (chosen != null) _ep.NetworkChoice = chosen;
+    }
+
+    /// <summary>An Azure VM, backed up as disk images, with an app account of the service.</summary>
+    private async void AzureVm_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await EnsureVmAddonAsync((Button)sender)) return;
+        var w = new AzureVmWindow(_ep.M365Account, _ep.IsAzureVm ? _ep.Path : null) { Owner = this };
+        if (w.ShowDialog() != true || w.AccountId == null || w.Path == null) return;
+        _ep.SetAzureVm(w.AccountId, w.Path);
     }
 
     private void Password_Changed(object sender, RoutedEventArgs e)
@@ -129,6 +141,40 @@ public partial class EndpointWindow : Window
             .Take(ListingRows)
             .Select(x => new ListingItem(x.IsDirectory ? "" : "", x.Name, x.IsDirectory ? "" : Fmt.Bytes(x.Size)));
         _ep.ShowListing(items, list.Total - Math.Min(list.Total, ListingRows));
+    }
+
+    /// <summary>
+    /// VM backups are an add-on the MSI leaves out: when it is missing, offers to install it (the service downloads the
+    /// package of its own version and checks it) before the VM can be chosen.
+    /// </summary>
+    private async Task<bool> EnsureVmAddonAsync(Button button)
+    {
+        try
+        {
+            var vm = (await PipeClient.CallAsync<List<AddonInfo>>(Commands.AddonsList) ?? []).FirstOrDefault(a => a.Name == "vm");
+            if (vm is null or { Installed: true }) return true;
+            if (!vm.Available)
+            {
+                MessageBox.Show(this, Loc.T(AppPaths.Portable ? "err.addon.portable" : "err.addon.nopin"), "AGS-Copy", MessageBoxButton.OK, MessageBoxImage.Information);
+                return false;
+            }
+            if (MessageBox.Show(this, Loc.T("addon.install.ask"), "AGS-Copy", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return false;
+            button.IsEnabled = false;
+            Mouse.OverrideCursor = Cursors.Wait;
+            var installed = await PipeClient.CallAsync<AddonInfo>(Commands.AddonInstall, new AddonInstallRequest { Name = "vm" }, TimeSpan.FromMinutes(10));
+            MessageBox.Show(this, Loc.F("addon.install.done", Loc.T("addon.vm"), installed?.Version ?? ""), "AGS-Copy", MessageBoxButton.OK, MessageBoxImage.Information);
+            return installed?.Installed == true;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, Ui.Describe(ex), "AGS-Copy", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+        finally
+        {
+            Mouse.OverrideCursor = null;
+            button.IsEnabled = true;
+        }
     }
 
     private async void Test_Click(object sender, RoutedEventArgs e)

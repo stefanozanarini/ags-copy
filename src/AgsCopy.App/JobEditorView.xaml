@@ -245,6 +245,35 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- A VM backup: incremental points, and when a new full starts a chain. -->
+                        <Border Style="{StaticResource Card}" Visibility="{Binding IsVmJob, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Text="{l:T options.vm}" FontWeight="SemiBold" FontSize="15" />
+                                <TextBlock Text="{l:T options.vm.hint}" Style="{StaticResource Hint}" Margin="0,6,0,8" />
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{l:T options.vm.full}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <ComboBox ItemsSource="{Binding VmFullEveryNames}" SelectedIndex="{Binding VmFullEvery}" Width="200" />
+                                    <StackPanel Orientation="Horizontal" Margin="8,0,0,0" Visibility="{Binding VmEveryDays, Converter={StaticResource BoolToVis}}">
+                                        <TextBox Text="{Binding VmFullDays}" Width="50" />
+                                        <TextBlock Text="{l:T options.vm.days}" VerticalAlignment="Center" Margin="6,0,0,0" />
+                                    </StackPanel>
+                                    <ComboBox ItemsSource="{Binding WeekDayNames}" SelectedIndex="{Binding VmFullWeekDay}" Width="130" Margin="8,0,0,0"
+                                              Visibility="{Binding VmEveryWeek, Converter={StaticResource BoolToVis}}" />
+                                    <TextBox Text="{Binding VmFullMonthDay}" Width="50" Margin="8,0,0,0"
+                                             Visibility="{Binding VmEveryMonth, Converter={StaticResource BoolToVis}}" />
+                                </StackPanel>
+                                <TextBlock Text="{l:T options.vm.monthday.hint}" Style="{StaticResource Hint}" Margin="0,4,0,0"
+                                           Visibility="{Binding VmEveryMonth, Converter={StaticResource BoolToVis}}" />
+                                <CheckBox Content="{l:T options.vm.active}" IsChecked="{Binding VmActiveFull}" Margin="0,10,0,0" />
+                                <TextBlock Text="{l:T options.vm.synthetic.hint}" Style="{StaticResource Hint}" Margin="20,2,0,4" />
+                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                    <TextBlock Text="{l:T options.vm.retention}" VerticalAlignment="Center" />
+                                    <TextBox Text="{Binding VersionRetentionDays}" Width="60" Margin="8,0,8,0" />
+                                    <TextBlock Text="{l:T options.versions.days.hint}" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
                                 <TextBlock Text="{l:T options.compress}" FontWeight="SemiBold" FontSize="15" />
@@ -316,6 +345,20 @@
                                     <TextBlock Text="{l:T options.wait}" VerticalAlignment="Center" />
                                     <TextBox Text="{Binding RetryWaitSeconds}" Width="50" Margin="8,0,0,0" />
                                 </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="{l:T options.line}" FontWeight="SemiBold" FontSize="15" />
+                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                    <TextBlock Text="{l:T options.lineoutage}" VerticalAlignment="Center" />
+                                    <TextBox Text="{Binding LineOutageMinutes}" Width="60" Margin="8,0,20,0" />
+                                    <TextBlock Text="{l:T options.bandwidth}" VerticalAlignment="Center" />
+                                    <TextBox Text="{Binding BandwidthMbps}" Width="60" Margin="8,0,0,0" />
+                                </StackPanel>
+                                <CheckBox Content="{l:T options.restartable}" IsChecked="{Binding RestartableCopies}" Margin="0,8,0,0" />
+                                <TextBlock Text="{l:T options.line.hint}" Style="{StaticResource Hint}" />
                             </StackPanel>
                         </Border>
 

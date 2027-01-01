@@ -47,6 +47,16 @@ public interface ITargetStore : ISourceStore
 
     /// <summary>Bytes this account may still write there, or null when the store cannot tell (SFTP, Microsoft 365).</summary>
     long? FreeSpace() => null;
+
+    /// <summary>
+    /// A file already there, opened to add to its end (a copy the line cut short); null when it is not there or
+    /// the store cannot append (Microsoft 365, whose uploads go on by themselves).
+    /// </summary>
+    Stream? OpenAppend(string relative, out long length)
+    {
+        length = 0;
+        return null;
+    }
 }
 
 public static class SyncPath

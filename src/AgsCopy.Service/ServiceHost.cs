@@ -31,6 +31,8 @@ public static class ServiceHost
         builder.Services.AddSingleton<ApiKeys>();
         builder.Services.AddSingleton<ApiServer>();
         ApiServer.Available = windowsService;
+        builder.Services.AddSingleton<Addons>();
+        builder.Services.AddSingleton<VmMounts>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<JobExecutor>());
         builder.Services.AddHostedService(sp => sp.GetRequiredService<Scheduler>());
         builder.Services.AddHostedService<PipeServer>();

@@ -59,6 +59,8 @@ public static class RobocopyArgs
         a.Add($"/W:{Math.Max(0, o.RetryWaitSeconds)}");
         if (o.UnbufferedIO) a.Add("/J");
         if (o.BackupMode) a.Add("/ZB");
+        else if (o.RestartableCopies) a.Add("/Z");
+        if (InterPacketGap(o) is { } gap) a.Add($"/IPG:{gap}");
         if (o.ExcludeOlder) a.Add("/XO");
         if (o.SkipJunctions) a.Add("/XJ");
         if (o.FatFileTimes) a.Add("/FFT");
@@ -101,6 +103,18 @@ public static class RobocopyArgs
         }
 
         return a;
+    }
+
+    /// <summary>
+    /// The job's bandwidth cap as robocopy's gap between 64 KB packets, in ms: each thread and process sends at
+    /// most one packet per gap, so the total stays under the cap (below it on a slow line, where the packets
+    /// themselves take time). Null without a cap.
+    /// </summary>
+    public static int? InterPacketGap(CopyOptions o)
+    {
+        if (o.BandwidthMbps <= 0) return null;
+        var streams = Math.Clamp(o.Threads, 1, CopyOptions.MaxThreads) * Math.Max(1, o.Processes);
+        return (int)Math.Min(60_000, Math.Ceiling(streams * 65536 * 8 / (o.BandwidthMbps * 1000)));
     }
 
     /// <summary>

@@ -107,6 +107,14 @@ public sealed class LocalTarget(string root) : LocalSource(root), ITargetStore
 
     public long? FreeSpace() => DiskSpace.Free(Root);
 
+    public Stream? OpenAppend(string relative, out long length)
+    {
+        // Checked like Create: a temporary file swapped for a user's link is not written through.
+        var file = new FileInfo(Guarded(relative, self: true));
+        length = file.Exists ? file.Length : 0;
+        return file.Exists ? new FileStream(file.FullName, FileMode.Append, FileAccess.Write, FileShare.None, 1 << 16) : null;
+    }
+
     public void Move(string relative, string newRelative)
     {
         var from = Guarded(relative);
