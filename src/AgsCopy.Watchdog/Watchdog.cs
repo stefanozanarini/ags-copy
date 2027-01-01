@@ -3,6 +3,7 @@ using System.Management;
 using System.ServiceProcess;
 using AgsCopy.Core;
 using AgsCopy.Core.Ipc;
+using Microsoft.Win32;
 
 namespace AgsCopy.Watchdog;
 
@@ -15,7 +16,7 @@ namespace AgsCopy.Watchdog;
 public sealed class Watchdog(ILogger<Watchdog> log) : BackgroundService
 {
     public const string ServiceName = "AGS-Copy-Watchdog";
-    private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan Interval = ReadInterval();
     private readonly WatchdogPolicy _policy = new();
 
     protected override async Task ExecuteAsync(CancellationToken ct)
@@ -49,6 +50,28 @@ public sealed class Watchdog(ILogger<Watchdog> log) : BackgroundService
             }
             await Task.Delay(Interval, ct).ContinueWith(_ => { });
         }
+    }
+
+    /// <summary>Registry key, writable by administrators only, with the interval between two checks.</summary>
+    public const string SettingsKey = @"SOFTWARE\AGS-Copy\Watchdog";
+
+    /// <summary>
+    /// One minute, unless HKLM\SOFTWARE\AGS-Copy\Watchdog IntervalSeconds (DWORD, 5 to 3600) says
+    /// otherwise: the end-to-end test shortens it so it does not wait minutes for a restart.
+    /// Read once, when the watchdog starts.
+    /// </summary>
+    private static TimeSpan ReadInterval()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(SettingsKey);
+            if (key?.GetValue("IntervalSeconds") is int s) return TimeSpan.FromSeconds(Math.Clamp(s, 5, 3600));
+        }
+        catch (Exception)
+        {
+            // Unreadable: the default.
+        }
+        return TimeSpan.FromMinutes(1);
     }
 
     private static async Task<ServiceHealth> ProbeAsync(CancellationToken ct)

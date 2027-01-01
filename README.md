@@ -393,7 +393,9 @@ Italian (default) and English.
   starts it when it has been stopped for two checks in a row, and kills and restarts it when it
   is running but has not answered on its pipe for three checks in a row (or is stuck starting
   or stopping). It does nothing while a Windows Installer setup runs or when `AGS-Copy` is set to
-  *Disabled*. To stop AGS-Copy on purpose, stop the watchdog first.
+  *Disabled*. To stop AGS-Copy on purpose, stop the watchdog first. The interval can be changed
+  with the DWORD `IntervalSeconds` (5 to 3600) in `HKLM\SOFTWARE\AGS-Copy\Watchdog`, read when
+  the watchdog starts; the end-to-end test sets it to 5 seconds.
 
   It also brings back the jobs a crash cut short. A run still marked as running when the service
   starts was interrupted by a crash or a kill; a clean stop cancels its runs first. The history
@@ -527,7 +529,8 @@ which runs only on Windows: `build\package.ps1 [-Version x.y.z]` gives
 
 ### GitHub Actions
 
-`.github/workflows/build.yml` runs on every push and pull request:
+`.github/workflows/build.yml` runs on every push and pull request, except those that change only
+`*.md` files or the license. The Linux and Windows jobs run side by side; a release waits for both.
 
 - tests on Linux, including SFTP against a throwaway `atmoz/sftp` container: host key check,
   backup with compression and versions, restore from SFTP, copy from SFTP;
@@ -547,10 +550,12 @@ which runs only on Windows: `build\package.ps1 [-Version x.y.z]` gives
   - saves a job with two destinations and *delete extras first*, then checks both copies, the
     extras deleted before the copy, nested destinations refused, and a restore from the second
     destination;
-  - stops the service and waits for the watchdog to restart it;
+  - makes the watchdog check every 5 seconds, stops the service and waits for the watchdog to
+    restart it;
   - checks the activity of a running job (the process copying and its file, robocopy's lines),
     then kills the service during that run, checks that robocopy died with it, and waits for the
-    watchdog to bring the service back and run the job again to the end;
+    watchdog to bring the service back and run the job again to the end, then puts the watchdog
+    back to one check a minute;
   - uninstalls.
 
   A failed check stops the release.

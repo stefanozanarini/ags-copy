@@ -18,7 +18,8 @@
   <Package Name="AGS-Copy" Manufacturer="AGS Media" Version="$(var.Version)"
            UpgradeCode="7B49DEBF-3509-400A-8702-F8E69C847428" Scope="perMachine" Compressed="yes">
     <MajorUpgrade DowngradeErrorMessage="A newer version of AGS-Copy is already installed." />
-    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <!-- Cabinets of at most 40 MB of files: wix compresses them in parallel, one per processor. -->
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" MaximumUncompressedMediaSize="40" />
 
     <Icon Id="AppIcon" SourceFile="!(bindpath.pub)\AGS-Copy.exe" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />

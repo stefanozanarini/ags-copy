@@ -458,8 +458,16 @@ Check (-not (Test-Path "$src\restore")) 'nothing created in the source'
 Check (((Get-Item "$src\a.txt").Attributes -band [IO.FileAttributes]::Compressed) -eq 0) 'source not compressed'
 
 Step 'Watchdog restarts a stopped service'
+# Checks every 5 s instead of every minute for this step and the next, so they do not wait minutes.
+$watchdogKey = 'HKLM:\SOFTWARE\AGS-Copy\Watchdog'
+New-Item -Force $watchdogKey | Out-Null
+New-ItemProperty -Force -Path $watchdogKey -Name IntervalSeconds -PropertyType DWord -Value 5 | Out-Null
+Restart-Service 'AGS-Copy-Watchdog'
+WaitFor { Call 'status' } 60 'the service pipe' | Out-Null
+$stopped = Get-Date
 Stop-Service 'AGS-Copy' -Force
 WaitFor { (Get-Service 'AGS-Copy').Status -eq 'Running' } 240 'the watchdog to restart AGS-Copy' | Out-Null
+Write-Host ("     restarted after {0:N0} s" -f ((Get-Date) - $stopped).TotalSeconds)
 Check ((Get-Service 'AGS-Copy').Status -eq 'Running') 'AGS-Copy running again'
 
 Step 'A job cut short by a crash of the service runs again'
@@ -497,6 +505,8 @@ $cut = $runs | Where-Object { $_.trigger -eq 'Manual' } | Select-Object -First 1
 Check ($resumed.outcome -eq 'Success') "resumed run: $($resumed.outcome): $($resumed.message)"
 Check ($cut.outcome -eq 'Failed' -and $cut.message -like '*watchdog*') "interrupted run recorded: $($cut.message)"
 Check ((Get-ChildItem $slowCopy -Recurse -File).Count -eq 30000) 'every file copied by the resumed run'
+Remove-Item -Recurse -Force $watchdogKey
+Restart-Service 'AGS-Copy-Watchdog'
 
 Step 'Installer properties: configuration file, its password, no tray'
 $configFile = "$work\msi-config.agscopy"
