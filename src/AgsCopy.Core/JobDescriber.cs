@@ -40,6 +40,42 @@ public static class JobDescriber
             for (var i = 0; i < sources.Count; i++)
                 Add(SummaryLevel.Info, "sum.what.item", sources[i].Label, Name(job.DestinationFor(i, d), job.Destinations[d]));
         }
+
+        // How the run rides out a line that drops, and the bandwidth cap.
+        void DescribeLine(CopyOptions o)
+        {
+            if (o.LineOutageMinutes > 0) Add(SummaryLevel.Info, "sum.line", o.LineOutageMinutes);
+            if (o.BandwidthMbps > 0) Add(SummaryLevel.Info, "sum.bandwidth", o.BandwidthMbps);
+        }
+        // A VM backup: incremental points, fulls as the job's schedule says, whole chains removed by retention.
+        if (sources.Count == 1 && sources[0].IsAzureVm)
+        {
+            var vm = job.Vm;
+            var kind = Loc.T(vm.ActiveFull ? "sum.vm.active" : "sum.vm.synthetic");
+            Add(SummaryLevel.Info, "sum.vm.incremental", src);
+            switch (vm.FullEvery)
+            {
+                case VmFullEvery.Weekly:
+                    Add(SummaryLevel.Info, "sum.vm.full.weekly", kind, Loc.Culture.DateTimeFormat.GetDayName(vm.FullWeekDay));
+                    break;
+                case VmFullEvery.Monthly when vm.FullMonthDay >= 31:
+                    Add(SummaryLevel.Info, "sum.vm.full.monthly.last", kind);
+                    break;
+                case VmFullEvery.Monthly:
+                    Add(SummaryLevel.Info, "sum.vm.full.monthly", kind, vm.FullMonthDay);
+                    break;
+                default:
+                    Add(SummaryLevel.Info, "sum.vm.full.days", kind, vm.FullDays);
+                    break;
+            }
+            if (job.Options.VersionRetentionDays > 0) Add(SummaryLevel.Info, "sum.vm.retention", job.Options.VersionRetentionDays);
+            else Add(SummaryLevel.Info, "sum.vm.retention.forever");
+            DescribeLine(job.Options);
+            lines.Add(new SummaryLine(SummaryLevel.Info, Loc.T("sum.schedule") + " " + DescribeSchedule(job.Schedule)));
+            if (!job.Enabled) Add(SummaryLevel.Warning, "sum.disabled");
+            return lines;
+        }
+
         // Each mirror and each versions folder stays inside the folder of its source, in each destination.
         var targetList = job.Pairs.Select(p => Name(job.DestinationFor(p.Source, p.Destination), job.Destinations[p.Destination])).ToList();
         var targets = string.Join(", ", targetList);
@@ -103,6 +139,7 @@ public static class JobDescriber
         if (o.AutoTune) Add(SummaryLevel.Info, "sum.speed.auto");
         else Add(SummaryLevel.Info, o.Processes > 1 ? "sum.speed.parallel" : "sum.speed", o.Processes, o.Threads, o.Processes * o.Threads);
         Add(SummaryLevel.Info, "sum.retries", o.Retries, o.RetryWaitSeconds);
+        DescribeLine(o);
         if (!string.IsNullOrWhiteSpace(o.ExtraArguments)) Add(SummaryLevel.Warning, "sum.extra", o.ExtraArguments.Trim());
 
         lines.Add(new SummaryLine(SummaryLevel.Info, Loc.T("sum.schedule") + " " + DescribeSchedule(job.Schedule)));

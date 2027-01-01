@@ -385,6 +385,32 @@ public sealed class GraphApiTests
     }
 
     [Fact]
+    public void A_dropped_line_is_waited_for_past_the_usual_attempts()
+    {
+        var calls = 0;
+        var http = new FakeHttp((_, _) => ++calls <= GraphApi.MaxAttempts + 3
+            ? throw new HttpRequestException("No route to host", new System.Net.Sockets.SocketException())
+            : Json("""{"id":"1","name":"","folder":{}}"""));
+        var lineWaits = new List<TimeSpan>();
+        var api = Api(http);
+        api.Line = new LinePolicy { Outage = TimeSpan.FromMinutes(60), Sleep = (d, _) => lineWaits.Add(d) };
+        Assert.NotNull(new GraphDrive(api, "d").Get(""));
+        Assert.Equal(GraphApi.MaxAttempts + 4, calls);
+
+        // A busy service is not the line: it gives up after the usual attempts.
+        var busy = new FakeHttp((_, _) => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        var api2 = Api(busy);
+        api2.Line = new LinePolicy { Outage = TimeSpan.FromMinutes(60), Sleep = (_, _) => { } };
+        Assert.ThrowsAny<Exception>(() => new GraphDrive(api2, "d").Children("").ToList());
+        Assert.Equal(GraphApi.MaxAttempts, busy.Requests.Count);
+
+        // Without the job's outage (tests, checks from the editor) the usual attempts only.
+        calls = 0;
+        Assert.Throws<GraphException>(() => new GraphDrive(Api(http), "d").Get(""));
+        Assert.Equal(GraphApi.MaxAttempts, calls);
+    }
+
+    [Fact]
     public void Missing_and_denied_items_are_what_the_engine_expects()
     {
         var http = new FakeHttp((r, _) => r.RequestUri!.ToString().Contains("secret")

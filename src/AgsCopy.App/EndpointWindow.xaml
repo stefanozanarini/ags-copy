@@ -12,6 +12,8 @@
                 <TextBlock Text="{l:T endpoint.path}" Style="{StaticResource FieldLabel}" />
                 <DockPanel>
                     <Button DockPanel.Dock="Right" Content="{l:T endpoint.m365}" Click="M365_Click" Margin="6,0,0,0" />
+                    <Button DockPanel.Dock="Right" Content="{l:T endpoint.azvm}" Click="AzureVm_Click" Margin="6,0,0,0"
+                            Visibility="{Binding Tag, RelativeSource={RelativeSource AncestorType=Window}}" />
                     <Button DockPanel.Dock="Right" Content="{l:T endpoint.browse}" Click="Browse_Click" Margin="6,0,0,0"
                             IsEnabled="{Binding IsUrl, Converter={x:Static l:Not.Instance}}" />
                     <TextBox Text="{Binding Path, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" />
@@ -35,6 +37,17 @@
                         <TextBlock Text="{Binding M365Text}" TextWrapping="Wrap" Margin="0,4,0,0" />
                         <TextBlock Text="{l:T endpoint.m365.hint}" Style="{StaticResource Hint}" />
                         <Button Content="{l:T endpoint.m365.change}" Click="M365_Click" HorizontalAlignment="Left" />
+                    </StackPanel>
+                </Border>
+
+                <!-- An Azure VM: where it is and the app account that reaches it. -->
+                <Border Style="{StaticResource Card}" Background="{StaticResource AccentLight}" BorderBrush="{StaticResource Accent}"
+                        Visibility="{Binding IsAzureVm, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="{l:T endpoint.azvm.title}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding AzureVmText}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                        <TextBlock Text="{l:T endpoint.azvm.hint}" Style="{StaticResource Hint}" TextWrapping="Wrap" />
+                        <Button Content="{l:T endpoint.m365.change}" Click="AzureVm_Click" HorizontalAlignment="Left" />
                     </StackPanel>
                 </Border>
 

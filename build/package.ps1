@@ -1,6 +1,7 @@
 # Builds, on Windows (the GitHub workflow runs this too):
 #   publish\AGS-Copy-<version>.msi            installer: services, tray, Start menu
 #   publish\AGS-Copy-Portable-<version>.exe   one file, nothing to install
+#   publish\AGS-Copy-Addon-vm-<version>.zip   the Azure VM add-on, installed by the service on demand
 #   build\package.ps1                 version from Directory.Build.props
 #   build\package.ps1 -Version 1.2.3
 param([string]$Version)
@@ -12,8 +13,22 @@ if (-not $Version) { $Version = ([xml](Get-Content Directory.Build.props)).Proje
 # Absolute: WiX resolves relative bind paths of <Files> from the .wxs folder.
 $pub = Join-Path $root 'publish\AGS-Copy'
 if (Test-Path $pub) { Remove-Item -Recurse -Force $pub }
+
+# The Azure VM add-on first: its zip's SHA-256 is built into the service, which installs only that zip.
+# Only its own assembly goes in: AgsCopy.Core and the packages are the service's.
+$addonDir = Join-Path $root 'publish\addon-vm'
+if (Test-Path $addonDir) { Remove-Item -Recurse -Force $addonDir }
+dotnet publish src\AgsCopy.Vm -c Release -p:Version=$Version -o $addonDir
+if ($LASTEXITCODE) { throw 'dotnet publish src\AgsCopy.Vm failed' }
+$addonZip = Join-Path $root "publish\AGS-Copy-Addon-vm-$Version.zip"
+if (Test-Path $addonZip) { Remove-Item -Force $addonZip }
+Compress-Archive -Path (Join-Path $addonDir 'AgsCopy.Vm.dll') -DestinationPath $addonZip
+Remove-Item -Recurse -Force $addonDir
+$addonSha = (Get-FileHash $addonZip -Algorithm SHA256).Hash
+Get-Item $addonZip
+
 foreach ($p in 'src\AgsCopy.Service', 'src\AgsCopy.Watchdog', 'src\AgsCopy.App', 'src\AgsCopy.Cli') {
-    dotnet publish $p -c Release -r win-x64 --self-contained -p:Version=$Version -o $pub
+    dotnet publish $p -c Release -r win-x64 --self-contained -p:Version=$Version -p:AgsAddonVmSha256=$addonSha -o $pub
     if ($LASTEXITCODE) { throw "dotnet publish $p failed" }
 }
 Remove-Item "$pub\*.pdb"

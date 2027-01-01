@@ -44,6 +44,10 @@ public static class Program
           agscopy export [<job>...] [-o <file>] [--password <p> | --password-env <var> | --password-file <file>]
                                                         writes the jobs (all by default) to a file or to the
                                                         output; with a password, their passwords too
+          agscopy addon list [--json]                   the add-ons (vm: Azure VM backups) and whether installed
+          agscopy addon install <name> [--file <zip>]   installs one, downloaded from the releases of this
+                                                        version, or from the zip given (computers offline);
+                                                        only the package this version was built with is taken
           agscopy version
 
         <job> is a job's name or id.
@@ -69,6 +73,7 @@ public static class Program
                 "copy" => await Copy(a),
                 "import" => await Import(a),
                 "export" => await Export(a),
+                "addon" or "addons" => await Addon(a),
                 "version" => Print(typeof(Program).Assembly.GetName().Version?.ToString(3) ?? ""),
                 null or "help" or "-h" or "--help" or "/?" => Print(Help),
                 _ => throw new UsageException("Unknown command: " + a.Command),
@@ -202,6 +207,35 @@ public static class Program
         await Call<object>(Commands.CancelJob, new IdRequest { Id = job.Id });
         Console.WriteLine($"{job.Name}: stopping");
         return Success;
+    }
+
+    private static async Task<int> Addon(Args a)
+    {
+        switch (a.Positional.FirstOrDefault()?.ToLowerInvariant())
+        {
+            case "list" or null:
+            {
+                var list = await Call<List<AddonInfo>>(Commands.AddonsList) ?? [];
+                if (a.Flag("--json")) Json(list);
+                else
+                    foreach (var x in list)
+                        Console.WriteLine($"{x.Name}\t{(x.Installed ? "installed " + x.Version : x.Available ? "not installed" : "not available in this build")}{(x.Problem != null ? "\t" + x.Problem : "")}");
+                return Success;
+            }
+            case "install":
+            {
+                var name = a.Positional.ElementAtOrDefault(1) ?? throw new UsageException("Which add-on? agscopy addon list names them.");
+                // The service reads the file itself: a path it can resolve, whatever its own current folder.
+                var file = a.Value("--file") is { } f ? Path.GetFullPath(f) : null;
+                var info = await Call<AddonInfo>(Commands.AddonInstall, new AddonInstallRequest { Name = name.ToLowerInvariant(), File = file })
+                           ?? throw new ServiceException("No answer from the service.");
+                if (a.Flag("--json")) Json(info);
+                else Console.WriteLine($"{info.Name}: {(info.Installed ? "installed " + info.Version : "installed, loaded at the next start of the service")}");
+                return Success;
+            }
+            default:
+                throw new UsageException("agscopy addon list | agscopy addon install <name> [--file <zip>]");
+        }
     }
 
     private static async Task<int> History(Args a)
