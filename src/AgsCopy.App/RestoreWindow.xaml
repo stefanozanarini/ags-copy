@@ -26,7 +26,7 @@
             </StackPanel>
         </Border>
 
-        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="16,10">
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
             <StackPanel>
                 <TextBlock Text="{l:T restore.target}" FontWeight="SemiBold" />
                 <DockPanel Margin="0,4,0,0">
@@ -40,7 +40,7 @@
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                         <Button x:Name="OpenButton" Content="{l:T restore.open}" Click="Open_Click" Visibility="Collapsed" />
-                        <Button x:Name="RestoreButton" Content="{l:T restore.start}" Style="{StaticResource PrimaryButton}" Click="Restore_Click" />
+                        <Button x:Name="RestoreButton" l:Fluent.Glyph="&#xE777;" Content="{l:T restore.start}" Style="{StaticResource PrimaryButton}" Click="Restore_Click" />
                         <Button x:Name="CloseButton" Content="{l:T restore.close}" IsCancel="True" Click="Close_Click" />
                     </StackPanel>
                     <TextBlock x:Name="StatusText" VerticalAlignment="Center" TextWrapping="Wrap" />

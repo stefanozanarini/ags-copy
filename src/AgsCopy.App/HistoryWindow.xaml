@@ -6,15 +6,15 @@
         Width="1050" Height="520" MinWidth="700" MinHeight="300"
         WindowStartupLocation="CenterOwner">
     <DockPanel>
-        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="12,8">
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
             <StackPanel Orientation="Horizontal">
-                <Button x:Name="ReportButton" Content="{l:T history.report}" Style="{StaticResource PrimaryButton}" Click="Report_Click" IsEnabled="False" />
+                <Button x:Name="ReportButton" l:Fluent.Glyph="&#xE9F9;" Content="{l:T history.report}" Style="{StaticResource PrimaryButton}" Click="Report_Click" IsEnabled="False" />
                 <Button x:Name="LogButton" Content="{l:T history.log}" Click="Log_Click" IsEnabled="False" />
-                <Button Content="{l:T history.refresh}" Click="Refresh_Click" />
+                <Button l:Fluent.Glyph="&#xE72C;" Content="{l:T history.refresh}" Click="Refresh_Click" />
             </StackPanel>
         </Border>
-        <DataGrid x:Name="RunsGrid" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column"
-                  GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EEF0F3" BorderThickness="0" RowHeight="28"
+        <DataGrid x:Name="RunsGrid" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
+                  BorderThickness="0" RowHeight="28"
                   SelectionChanged="Runs_SelectionChanged" MouseDoubleClick="Report_Click">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="{l:T history.start}" Binding="{Binding Start}" Width="140" />
@@ -22,21 +22,9 @@
                 <DataGridTemplateColumn Header="{l:T history.outcome}" Width="130">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <TextBlock x:Name="T" Text="{Binding OutcomeText}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            <DataTemplate.Triggers>
-                                <DataTrigger Binding="{Binding OutcomeKey}" Value="Success">
-                                    <Setter TargetName="T" Property="Foreground" Value="#2E7D32" />
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding OutcomeKey}" Value="Warning">
-                                    <Setter TargetName="T" Property="Foreground" Value="#B26A00" />
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding OutcomeKey}" Value="Cancelled">
-                                    <Setter TargetName="T" Property="Foreground" Value="#B26A00" />
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding OutcomeKey}" Value="Failed">
-                                    <Setter TargetName="T" Property="Foreground" Value="#C62828" />
-                                </DataTrigger>
-                            </DataTemplate.Triggers>
+                            <Border Style="{StaticResource StateBadge}" Tag="{Binding OutcomeKey}" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding OutcomeText}" />
+                            </Border>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>

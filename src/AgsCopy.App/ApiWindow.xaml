@@ -7,7 +7,7 @@
         Width="820" Height="640" MinWidth="640" MinHeight="480"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
     <DockPanel>
-        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="16,10">
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Content="{l:T net.close}" IsCancel="True" />
             </StackPanel>
@@ -35,7 +35,7 @@
                     <StackPanel>
                         <TextBlock Text="{l:T api.keys}" FontWeight="SemiBold" FontSize="15" />
                         <TextBlock Text="{l:T api.keys.hint}" Style="{StaticResource Hint}" TextWrapping="Wrap" />
-                        <DataGrid x:Name="KeysGrid" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column" Height="170" Margin="0,8,0,0">
+                        <DataGrid x:Name="KeysGrid" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" Height="170" Margin="0,8,0,0">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="{l:T api.col.name}" Binding="{Binding Name}" Width="*" />
                                 <DataGridTextColumn Header="{l:T api.col.scope}" Binding="{Binding Scope}" Width="*" />

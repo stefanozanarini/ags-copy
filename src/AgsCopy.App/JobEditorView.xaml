@@ -32,7 +32,7 @@
 
     <DockPanel>
         <!-- Job name and page -->
-        <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Border}" BorderThickness="0,0,0,1" Padding="24,10">
+        <Border DockPanel.Dock="Top" BorderBrush="{StaticResource BorderLight}" BorderThickness="0,0,0,1" Padding="24,14">
             <StackPanel Orientation="Horizontal">
                 <TextBlock x:Name="JobTitle" FontSize="18" FontWeight="SemiBold" />
                 <TextBlock x:Name="PageTitle" FontSize="18" Foreground="{StaticResource Muted}" Margin="10,0,0,0" />
@@ -40,13 +40,13 @@
         </Border>
 
         <!-- Save bar: nothing is saved before the summary has been shown -->
-        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,1,0,0" Padding="16,8">
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
             <DockPanel>
                 <TextBlock x:Name="DirtyText" Text="{l:T editor.unsaved}" Foreground="{StaticResource Warning}" FontWeight="SemiBold"
                            VerticalAlignment="Center" Visibility="Hidden" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button x:Name="DiscardButton" Content="{l:T editor.discard}" Click="Discard_Click" IsEnabled="False" />
-                    <Button x:Name="SaveButton" Content="{l:T editor.save}" Style="{StaticResource PrimaryButton}" Click="Save_Click" Margin="0" />
+                    <Button x:Name="SaveButton" l:Fluent.Glyph="&#xE74E;" Content="{l:T editor.save}" Style="{StaticResource PrimaryButton}" Click="Save_Click" Margin="0" />
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -81,7 +81,7 @@
                     <DockPanel Grid.Row="1">
                         <DockPanel DockPanel.Dock="Top">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <Button Content="{l:T list.add}" Click="AddSource_Click" Style="{StaticResource PrimaryButton}" />
+                                <Button l:Fluent.Glyph="&#xE710;" Content="{l:T list.add}" Click="AddSource_Click" Style="{StaticResource PrimaryButton}" />
                                 <Button Content="{l:T list.edit}" Click="EditSource_Click" IsEnabled="{Binding SelectedSource, Converter={x:Static l:NotNull.Instance}}" />
                                 <Button Content="{l:T list.remove}" Click="RemoveSource_Click" IsEnabled="{Binding SelectedSource, Converter={x:Static l:NotNull.Instance}}" />
                                 <Button Content="{l:T layout.open}" Click="Layout_Click" Margin="0" />
@@ -112,7 +112,7 @@
                     <DockPanel Grid.Row="3">
                         <DockPanel DockPanel.Dock="Top">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <Button Content="{l:T list.add}" Click="AddDestination_Click" Style="{StaticResource PrimaryButton}" />
+                                <Button l:Fluent.Glyph="&#xE710;" Content="{l:T list.add}" Click="AddDestination_Click" Style="{StaticResource PrimaryButton}" />
                                 <Button Content="{l:T list.edit}" Click="EditDestination_Click" IsEnabled="{Binding SelectedDestination, Converter={x:Static l:NotNull.Instance}}" />
                                 <Button Content="{l:T list.remove}" Click="RemoveDestination_Click" IsEnabled="{Binding SelectedDestination, Converter={x:Static l:NotNull.Instance}}" Margin="0" />
                             </StackPanel>
