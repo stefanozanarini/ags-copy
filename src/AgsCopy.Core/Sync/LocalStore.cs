@@ -107,6 +107,15 @@ public sealed class LocalTarget(string root) : LocalSource(root), ITargetStore
 
     public long? FreeSpace() => DiskSpace.Free(Root);
 
+    public bool CopyWithin(string from, string to)
+    {
+        File.Copy(Guarded(from, self: true), Guarded(to, self: true), true);
+        return true;
+    }
+
+    public Stream? OpenRandom(string relative) =>
+        new FileStream(Guarded(relative, self: true), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1 << 16);
+
     public Stream? OpenAppend(string relative, out long length)
     {
         // Checked like Create: a temporary file swapped for a user's link is not written through.

@@ -77,8 +77,22 @@
                                   ToolTip="{l:T general.enabled.hint}" />
                     </StackPanel>
 
+                    <!-- A backup copy reads the destination of another job instead of sources. -->
+                    <Border Grid.Row="1" Style="{StaticResource Card}" VerticalAlignment="Top"
+                            Visibility="{Binding IsBackupCopy, Converter={StaticResource BoolToVis}}">
+                        <StackPanel>
+                            <TextBlock Text="{l:T copy.title}" Style="{StaticResource SectionTitle}" Margin="0,0,0,2" />
+                            <TextBlock Text="{Binding CopyJobName}" FontWeight="SemiBold" FontSize="15" />
+                            <TextBlock Text="{l:T copy.hint}" Style="{StaticResource Hint}" Margin="0,4,0,8" />
+                            <TextBlock Text="{l:T copy.from}" Style="{StaticResource FieldLabel}" />
+                            <ComboBox ItemsSource="{Binding CopyDestinations}" SelectedIndex="{Binding CopyDestination}" Width="420" HorizontalAlignment="Left"
+                                      Visibility="{Binding ShowCopyDestinations, Converter={StaticResource BoolToVis}}" />
+                            <TextBlock Text="{Binding CopyFrom}" FontFamily="Consolas" Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Border>
+
                     <!-- Sources -->
-                    <DockPanel Grid.Row="1">
+                    <DockPanel Grid.Row="1" Visibility="{Binding IsNotBackupCopy, Converter={StaticResource BoolToVis}}">
                         <DockPanel DockPanel.Dock="Top">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                 <Button l:Fluent.Glyph="&#xE710;" Content="{l:T list.add}" Click="AddSource_Click" Style="{StaticResource PrimaryButton}" />
@@ -141,7 +155,8 @@
             <TabItem>
                 <ScrollViewer x:Name="OptionsScroll" VerticalScrollBarVisibility="Auto">
                     <StackPanel>
-                    <StackPanel Margin="24,18" MaxWidth="680" HorizontalAlignment="Left">
+                    <StackPanel Margin="24,18" MaxWidth="680" HorizontalAlignment="Left"
+                                Visibility="{Binding IsNotBackupCopy, Converter={StaticResource BoolToVis}}">
                         <TextBlock Text="{l:T step.mode}" Style="{StaticResource SectionTitle}" />
                         <TextBlock Text="{l:T mode.hint}" Style="{StaticResource Hint}" />
                         <Border Background="{StaticResource AccentLight}" CornerRadius="4" Padding="10,6" Margin="0,0,0,10">
@@ -176,7 +191,22 @@
                     <StackPanel Margin="24,18" MaxWidth="680" HorizontalAlignment="Left">
                         <TextBlock Text="{l:T step.options}" Style="{StaticResource SectionTitle}" />
 
-                        <Border Style="{StaticResource Card}">
+                        <!-- A backup copy: when it runs, and how long it keeps what the job copied no longer has. -->
+                        <Border Style="{StaticResource Card}" Visibility="{Binding IsBackupCopy, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Text="{l:T copy.options}" FontWeight="SemiBold" FontSize="15" />
+                                <CheckBox Content="{l:T copy.after}" IsChecked="{Binding CopyAfterJob}" Margin="0,10,0,0" FontWeight="SemiBold" />
+                                <TextBlock Text="{l:T copy.after.hint}" Style="{StaticResource Hint}" Margin="20,2,0,8" />
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{l:T copy.retention}" VerticalAlignment="Center" />
+                                    <TextBox Text="{Binding CopyRetentionDays}" Width="60" Margin="8,0,8,0" />
+                                </StackPanel>
+                                <TextBlock Text="{l:T copy.retention.hint}" Style="{StaticResource Hint}" Margin="0,2,0,0" />
+                                <TextBlock Text="{l:T sum.copy.yield}" Style="{StaticResource Hint}" Margin="0,8,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource Card}" Visibility="{Binding IsNotBackupCopy, Converter={StaticResource BoolToVis}}">
                             <StackPanel>
                                 <TextBlock Text="{l:T options.speed}" FontWeight="SemiBold" FontSize="15" />
                                 <CheckBox Content="{l:T options.auto}" IsChecked="{Binding AutoTune}" Margin="0,10,0,0" FontWeight="SemiBold" />
@@ -200,7 +230,7 @@
                             </StackPanel>
                         </Border>
 
-                        <Border Style="{StaticResource Card}">
+                        <Border Style="{StaticResource Card}" Visibility="{Binding IsNotBackupCopy, Converter={StaticResource BoolToVis}}">
                             <StackPanel>
                                 <TextBlock Text="{l:T options.what}" FontWeight="SemiBold" FontSize="15" />
                                 <CheckBox Content="{l:T options.vss}" IsChecked="{Binding UseShadowCopy}" Margin="0,10,0,0" FontWeight="SemiBold" />
@@ -277,9 +307,11 @@
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
                                 <TextBlock Text="{l:T options.compress}" FontWeight="SemiBold" FontSize="15" />
-                                <CheckBox Content="{l:T options.compress.on}" IsChecked="{Binding Compress}" Margin="0,10,0,0" FontWeight="SemiBold" />
-                                <TextBlock Text="{l:T options.compress.hint}" Style="{StaticResource Hint}" Margin="20,2,0,4" />
-                                <TextBlock Text="{l:T options.compress.existing}" Style="{StaticResource Hint}" Margin="20,2,0,4" />
+                                <StackPanel Visibility="{Binding IsNotBackupCopy, Converter={StaticResource BoolToVis}}">
+                                    <CheckBox Content="{l:T options.compress.on}" IsChecked="{Binding Compress}" Margin="0,10,0,0" FontWeight="SemiBold" />
+                                    <TextBlock Text="{l:T options.compress.hint}" Style="{StaticResource Hint}" Margin="20,2,0,4" />
+                                    <TextBlock Text="{l:T options.compress.existing}" Style="{StaticResource Hint}" Margin="20,2,0,4" />
+                                </StackPanel>
                                 <TextBlock Text="{l:T options.fullcheck.hint}" Style="{StaticResource Hint}" Margin="0,10,0,4" />
                                 <Button Content="{l:T options.fullcheck}" HorizontalAlignment="Left" Click="FullCheck_Click" />
                                 <TextBlock Text="{l:T options.check.hint}" Style="{StaticResource Hint}" Margin="0,10,0,4" />
@@ -291,7 +323,10 @@
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
                                 <TextBlock Text="{l:T options.encrypt}" FontWeight="SemiBold" FontSize="15" />
-                                <CheckBox x:Name="EncryptBox" Content="{l:T options.encrypt.on}" IsChecked="{Binding Encrypt}" Margin="0,10,0,0" FontWeight="SemiBold" />
+                                <CheckBox x:Name="EncryptBox" Content="{l:T options.encrypt.on}" IsChecked="{Binding Encrypt}" Margin="0,10,0,0" FontWeight="SemiBold"
+                                          IsEnabled="{Binding CanEncrypt}" />
+                                <TextBlock Text="{l:T copy.encrypted}" Foreground="{StaticResource Accent}" TextWrapping="Wrap" Margin="20,2,0,4"
+                                           Visibility="{Binding CopyPrimaryEncrypts, Converter={StaticResource BoolToVis}}" />
                                 <TextBlock Text="{l:T options.encrypt.hint}" Style="{StaticResource Hint}" Margin="20,2,0,4" />
                                 <Grid Margin="20,4,0,0" HorizontalAlignment="Left" IsEnabled="{Binding IsChecked, ElementName=EncryptBox}">
                                     <Grid.ColumnDefinitions>
@@ -312,7 +347,7 @@
                             </StackPanel>
                         </Border>
 
-                        <Border x:Name="VersionsCard" Style="{StaticResource Card}">
+                        <Border x:Name="VersionsCard" Style="{StaticResource Card}" Visibility="{Binding IsNotBackupCopy, Converter={StaticResource BoolToVis}}">
                             <StackPanel>
                                 <TextBlock Text="{l:T options.versions}" FontWeight="SemiBold" FontSize="15" />
                                 <CheckBox x:Name="VersionsBox" Content="{l:T options.versions.keep}" IsChecked="{Binding KeepVersions}" Margin="0,10,0,0" FontWeight="SemiBold" />
@@ -326,7 +361,7 @@
                         </Border>
 
                         <!-- A full destination: make room before copying. -->
-                        <Border Style="{StaticResource Card}">
+                        <Border Style="{StaticResource Card}" Visibility="{Binding IsNotBackupCopy, Converter={StaticResource BoolToVis}}">
                             <StackPanel>
                                 <TextBlock Text="{l:T options.space}" FontWeight="SemiBold" FontSize="15" />
                                 <CheckBox Content="{l:T options.extrasfirst}" IsChecked="{Binding DeleteExtrasFirst}" Margin="0,10,0,0"
@@ -336,7 +371,7 @@
                             </StackPanel>
                         </Border>
 
-                        <Border Style="{StaticResource Card}">
+                        <Border Style="{StaticResource Card}" Visibility="{Binding IsNotBackupCopy, Converter={StaticResource BoolToVis}}">
                             <StackPanel>
                                 <TextBlock Text="{l:T options.errors}" FontWeight="SemiBold" FontSize="15" />
                                 <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
@@ -381,7 +416,7 @@
                             </StackPanel>
                         </Border>
 
-                        <Expander Header="{l:T options.advanced}">
+                        <Expander Header="{l:T options.advanced}" Visibility="{Binding IsNotBackupCopy, Converter={StaticResource BoolToVis}}">
                             <StackPanel Margin="0,6,0,0">
                                 <TextBlock Text="{l:T options.extra}" Style="{StaticResource FieldLabel}" />
                                 <TextBox Text="{Binding ExtraArguments}" FontFamily="Consolas" />

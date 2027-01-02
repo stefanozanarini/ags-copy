@@ -251,6 +251,33 @@ Italian (default) and English.
     (`agscopy-vm.json`) that names a folder or file outside the VM's folder is refused, not followed.
   - Downloads from Azure are billed as egress: the first run moves the used size of the disks, the
     following ones what changed. Snapshots are crash-consistent (as after a power cut), disk by disk.
+- **Backup copy** (*New backup copy…* in a job's menu): a job that copies what another job wrote in
+  one of its destinations to destinations of its own (a second disk, a NAS, a share elsewhere, SFTP;
+  Microsoft 365 for file backups), without going back to the sources (`BackupCopy.cs`). The job's
+  destination is only read.
+  - The tree is copied as it is: versions folder, `.gz` and `.agsenc` files. On the way every `.gz`
+    AGS-Copy wrote is checked against its CRC-32 and every `.agsenc` file part by part with the job's
+    passwords (the service keeps them with the copy, also after the job is deleted): a file that fails is
+    not copied, the copy keeps what it had, and the report says to run an archive check on the job.
+  - Folders of versions stay in the copy for its own retention (*Keep for N days*, 0 = for ever), whatever
+    the job's retention does. What the job deleted leaves the copy, or goes to the copy's own versions
+    folder when the job keeps no versions.
+  - A VM backup (a folder with `agscopy-vm.json`) is copied by block: only the 4 MiB blocks of each `.vhd`
+    whose hash in `.blocks` differs from the copy's, each checked against that hash before it is written,
+    then the new reverse deltas, the hashes and the manifest last. A new chain starts from the copy's chain
+    before, copied within the destination (as the job's synthetic full did), so a weekly full does not go
+    over the line again. Which blocks are written is saved as it goes (`.blocks.copying`): a copy cut short
+    goes on from there. Until the manifest is written `agscopy-copy.incomplete` says the VM's copy is not
+    whole. A VM whose last backup did not finish waits for the next one that does. Chains the job removed
+    stay in the copy for its retention; a VM the job no longer backs up stays in the copy until removed by
+    hand. VM backups need a destination that can write inside a file (disk, share, NAS, SFTP).
+  - Runs when the job ends well or with warnings (*Start after the job copied*, on by default), and/or on
+    a schedule of its own. It never reads a destination being written: a copy due while the job runs waits
+    for it, and a job that starts while its copy runs stops the copy, which starts again when the job ends
+    and goes on from where it was (what it copied is there).
+  - Optional encryption with a password of its own, for a job that does not encrypt. A copy of a copy, and
+    a copy of a Microsoft 365 destination, are refused. A restore from a copy never writes into the job's
+    destination. Slow lines: the line wait and bandwidth cap of the copy apply, as for any job.
 - **Compression** (option, per job), of the files worth it: photos, videos, archives, PDFs and
   Office documents, already compressed, are left as they are (`Compression.cs`).
   - NTFS destination (local disk or Windows share): robocopy copies as usual, then the copies

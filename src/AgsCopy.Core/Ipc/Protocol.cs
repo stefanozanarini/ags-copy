@@ -263,6 +263,12 @@ public sealed class JobStatus
     public Schedule Schedule { get; set; } = new();
 
     public bool Running { get; set; }
+
+    /// <summary>A backup copy waiting for the job it copies to end.</summary>
+    public bool WaitingForJob { get; set; }
+
+    /// <summary>A backup copy: the name of the job it copies.</summary>
+    public string? CopyOf { get; set; }
     public DateTime? RunStartedUtc { get; set; }
     public long ProgressFiles { get; set; }
     public long ProgressBytes { get; set; }

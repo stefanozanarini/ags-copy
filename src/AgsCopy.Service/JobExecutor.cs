@@ -23,6 +23,9 @@ public sealed class RunningJob
     public bool ShadowCopyFailed { get; set; }
     public List<ProgressCounter> Counters { get; } = [];
 
+    /// <summary>A backup copy stopped so the job it copies could run: it starts again when that job ends.</summary>
+    public bool Yielded { get; set; }
+
     /// <summary>Set once the run knows what it has to copy; until then the GUI shows a busy bar.</summary>
     public long TotalFiles { get; set; }
     public long TotalBytes { get; set; }
@@ -176,8 +179,21 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
 
     public RunningJob? Running(Guid jobId) => _running.TryGetValue(jobId, out var r) ? r : null;
 
+    /// <summary>Backup copies waiting for the job they copy to end, with how they were started.</summary>
+    private readonly ConcurrentDictionary<Guid, RunTrigger> _waitingCopies = new();
+
+    /// <summary>A backup copy waits while the job it copies runs: it starts when that job ends.</summary>
+    public bool IsWaiting(Guid jobId) => _waitingCopies.ContainsKey(jobId);
+
     public bool TryStart(CopyJob job, RunTrigger trigger, bool fullCheck = false)
     {
+        if (job.CopyOf is { } copyOf && trigger != RunTrigger.Verify && _running.ContainsKey(copyOf.JobId) && !_running.ContainsKey(job.Id))
+        {
+            // Never reads a destination being written: it goes once that job ends.
+            _waitingCopies.TryAdd(job.Id, trigger);
+            log.LogInformation("Backup copy {Name} waits for the job it copies to end", job.Name);
+            return true;
+        }
         var rj = new RunningJob
         {
             Record = new RunRecord { JobId = job.Id, JobName = job.Name, Trigger = trigger, StartUtc = DateTime.UtcNow },
@@ -306,6 +322,18 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         using var walks = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
+            // A backup copy reads the destination of the job it copies, with that job's account.
+            if (job.CopyOf is { } copyOf)
+            {
+                store.RefreshCopy(job.Id);
+                var primary = store.Get(copyOf.JobId) ?? throw new ServiceException(Loc.Tl(lang, "val.copy.nojob"));
+                if (copyOf.Destination >= primary.Destinations.Count) throw new ServiceException(Loc.Tl(lang, "val.copy.nojob"));
+                job = Json.Clone(job);
+                job.Source = Json.Clone(network.Apply(primary, lang).WithSharedAccounts().Destinations[copyOf.Destination]);
+                job.ExtraSources = [];
+                job.CopyOf!.JobEncryption = Json.Clone(primary.Encryption) ?? job.CopyOf.JobEncryption;
+            }
+            else await YieldCopiesAsync(job);
             // The network accounts' passwords, and the account of a server's other folders for those without one.
             job = network.Apply(job, lang).WithSharedAccounts();
             // Before the connections: a script may wake a NAS or mount a disk.
@@ -335,6 +363,12 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             {
                 rj.SetPhase(null);
                 engineResults.Add(await Task.Run(() => CheckArchive(job, rj, Path.Combine(logDir, $"{stamp}-check.part"), parts, notes, lang, ct), ct));
+                return;
+            }
+            if (job.IsBackupCopy)
+            {
+                rj.SetPhase(null);
+                engineResults.Add(await Task.Run(() => RunBackupCopy(job, rj, startLocal, logDir, stamp, parts, notes, lang, ct), ct));
                 return;
             }
 
@@ -442,6 +476,7 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
         catch (OperationCanceledException)
         {
             record.Outcome = RunOutcome.Cancelled;
+            if (rj.Yielded) notes.Insert(0, Loc.Fl(lang, "run.copy.yielded"));
         }
         catch (Exception e)
         {
@@ -545,6 +580,56 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
             _tasks.TryRemove(job.Id, out _);
             rj.Cancel.Dispose();
             log.LogInformation("Job {Name} finished: {Outcome}, exit code {Code}", job.Name, record.Outcome, record.ExitCode);
+            if (!job.IsBackupCopy) StartCopiesOf(job.Id, record);
+        }
+    }
+
+    /// <summary>
+    /// A job about to run stops its backup copies that are reading its destination: they start again when it
+    /// ends, and go on from where they were (what they copied is there).
+    /// </summary>
+    private async Task YieldCopiesAsync(CopyJob job)
+    {
+        foreach (var (id, copy) in _running.ToArray())
+        {
+            if (store.Get(id)?.CopyOf?.JobId != job.Id || copy.Record.Trigger == RunTrigger.Verify) continue;
+            log.LogInformation("Job {Name} stops its backup copy {Copy}: it goes on after the job", job.Name, copy.Record.JobName);
+            copy.Yielded = true;
+            _waitingCopies.TryAdd(id, copy.Record.Trigger == RunTrigger.AfterJob ? RunTrigger.AfterJob : copy.Record.Trigger);
+            try
+            {
+                copy.Cancel.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            if (_tasks.TryGetValue(id, out var task))
+                await Task.WhenAny(task, Task.Delay(TimeSpan.FromMinutes(5)));
+        }
+    }
+
+    /// <summary>
+    /// When a job ends: the backup copies that were waiting for it, and those that follow it (when it ended well
+    /// or with warnings; an archive check copies nothing, so it starts none).
+    /// </summary>
+    private void StartCopiesOf(Guid jobId, RunRecord record)
+    {
+        try
+        {
+            foreach (var copy in store.All().Where(j => j.CopyOf?.JobId == jobId))
+            {
+                var waited = _waitingCopies.TryRemove(copy.Id, out var trigger);
+                if (!copy.Enabled) continue;
+                if (waited || copy.CopyOf!.AfterJob && record.Trigger != RunTrigger.Verify && record.Outcome is RunOutcome.Success or RunOutcome.Warning)
+                {
+                    if (!TryStart(copy, waited ? trigger : RunTrigger.AfterJob))
+                        log.LogWarning("Backup copy {Name} not started: still running", copy.Name);
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            log.LogError(e, "Cannot start the backup copies of job {Id}", jobId);
         }
     }
 
@@ -1949,6 +2034,103 @@ public sealed class JobExecutor(JobStore store, HistoryStore history, ReportStor
                 activity.EndedUtc = DateTime.UtcNow;
             }
         }
+    }
+
+    /// <summary>
+    /// A backup copy: the destination of the job it copies (<see cref="CopyJob.Source"/>, filled in by the run) into
+    /// each of its own destinations, by <see cref="BackupCopy"/>, checked on the way.
+    /// </summary>
+    private SyncResult RunBackupCopy(CopyJob job, RunningJob rj, DateTime startLocal, string logDir, string stamp,
+        List<(string Label, string Command, string File)> parts, List<string> notes, string? lang, CancellationToken ct)
+    {
+        var record = rj.Record;
+        var culture = Loc.CultureOf(lang);
+        var copyOf = job.CopyOf!;
+        var primary = store.Get(copyOf.JobId);
+        var all = new SyncResult();
+        long damaged = 0, errors = 0;
+        var failed = 0;
+        var src = PathUtil.NormalizeDir(job.Source.Path);
+        rj.Scanning = false;
+        foreach (var (i, d) in job.Pairs)
+        {
+            ct.ThrowIfCancellationRequested();
+            var part = job.ForSource(i, d);
+            var label = job.PairLabel(i, d);
+            var dst = PathUtil.NormalizeDir(part.Destination.Path);
+            var partFile = Path.Combine(logDir, $"{stamp}-{d:00}-copy.part");
+            parts.Add((label + "copy", Loc.Fl(lang, "run.copy.cmd", src, dst), partFile));
+            using var writer = new StreamWriter(partFile, false, new UTF8Encoding(true));
+            var counter = new ProgressCounter(src);
+            lock (rj.Counters) rj.Counters.Add(counter);
+            var activity = rj.AddProcess(label + "copy", src, dst, counter);
+            activity.Threads = EngineWalkers(part);
+            activity.State = ProcessState.Copying;
+            activity.StartedUtc = DateTime.UtcNow;
+            void Log(string line)
+            {
+                lock (writer) writer.WriteLine(line);
+                rj.Line(line);
+                if (line.Split('\t') is [_, _, var path, ..])
+                    lock (activity) activity.Current = path;
+            }
+            try
+            {
+                var line = LinePolicy.ForJob(job.Options.LineOutageMinutes, ct, Log);
+                var r = BackupCopy.Run(SourceOpener(part, null, src, lang, line: () => line), TargetOpener(part, null, dst, lang, () => line), new BackupCopySettings
+                {
+                    Threads = EngineWalkers(part),
+                    RetentionDays = copyOf.RetentionDays,
+                    OwnVersions = primary is { Options.KeepVersions: false },
+                    StartLocal = startLocal,
+                    Encrypt = EncryptionKeys.Current(job, lang),
+                    Keys = EncryptionKeys.Lookup(job),
+                    Line = line,
+                    Throttle = new Throttle(job.Options.BandwidthMbps),
+                }, Log, n => counter.AddFile(n), ct);
+                record.FilesCopied += r.FilesCopied;
+                record.BytesCopied += r.BytesCopied;
+                damaged += r.FilesDamaged;
+                errors += r.ErrorCount;
+                all.Errors.AddRange(r.Errors.Take(ErrorCollector.MaxErrors - all.Errors.Count));
+                all.ErrorCount += r.ErrorCount;
+                all.ArchivedCount += r.Archived;
+                all.DeletedCount += r.Deleted;
+                Log($"{r.FilesCopied} files copied ({r.BytesCopied} bytes), {r.FilesUnchanged} unchanged, {r.FilesVerified} checked, {r.FilesDamaged} damaged, "
+                    + $"{r.VmFolders} VM backups ({r.VmBlocksCopied} blocks), {r.Deleted} deleted, {r.Archived} kept as versions, {r.ChainsRemoved} chains removed");
+                notes.Add(label + Loc.Fl(lang, "run.copy", Fmt.Count(r.FilesCopied, culture), Fmt.Bytes(r.BytesCopied, culture),
+                    Fmt.Count(r.FilesUnchanged, culture), Fmt.Count(r.FilesVerified, culture)));
+                if (r.VmFolders > 0) notes.Add(label + Loc.Fl(lang, "run.copy.vm", r.VmFolders, Fmt.Count(r.VmBlocksCopied, culture)));
+                if (r.FilesDamaged > 0) notes.Add(label + Loc.Fl(lang, "run.copy.damaged", Fmt.Count(r.FilesDamaged, culture)));
+                if (r.VersionsRemoved > 0 || r.ChainsRemoved > 0)
+                    notes.Add(label + Loc.Fl(lang, "run.copy.pruned", r.VersionsRemoved + r.ChainsRemoved, copyOf.RetentionDays));
+                notes.AddRange(r.Notes.Select(x => label + x));
+                if (r.Notes.Count > 0) record.Outcome = Worse(record.Outcome, RunOutcome.Warning);
+            }
+            catch (Exception e) when (job.Destinations.Count > 1 && e is not OperationCanceledException)
+            {
+                failed++;
+                notes.Add(label + e.Message);
+                log.LogError(e, "Backup copy {Name}: {Source} → {Destination} failed", job.Name, src, dst);
+            }
+            finally
+            {
+                lock (activity)
+                {
+                    activity.State = ProcessState.Done;
+                    activity.EndedUtc = DateTime.UtcNow;
+                }
+            }
+        }
+        rj.TotalsKnown = true;
+        record.SourceFiles = record.SourceBytes = null;
+        record.DestinationFiles = record.DestinationBytes = record.DestinationStored = null;
+        if (primary == null) notes.Add(Loc.Fl(lang, "run.copy.orphan"));
+        record.ExitCode = damaged > 0 || errors > 0 || failed > 0 ? 8 : 0;
+        var outcome = failed == job.Destinations.Count ? RunOutcome.Failed
+            : damaged > 0 || errors > 0 || failed > 0 ? RunOutcome.Warning : RunOutcome.Success;
+        record.Outcome = Worse(record.Outcome, outcome);
+        return all;
     }
 
     /// <summary>How many times a run tries its network folders, <see cref="ConnectWait"/> apart, before it fails.</summary>

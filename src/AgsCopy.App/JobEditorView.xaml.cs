@@ -42,6 +42,7 @@ public partial class JobEditorView : UserControl
         JobTitle.Text = isNew ? Loc.T("editor.title.new") : job.Name;
         ShowPage();
         UpdateFolderColumn();
+        if (_vm.CopiedJobId is { } copied) _ = LoadCopiedJobAsync(copied);
         _vm.Sources.CollectionChanged += (_, _) => UpdateFolderColumn();
         _vm.PropertyChanged += (_, e) =>
         {
@@ -62,6 +63,21 @@ public partial class JobEditorView : UserControl
             _dirtyCheck.Stop();
             _previewCts?.Cancel();
         };
+    }
+
+    /// <summary>A backup copy shows the job it copies and that job's destinations.</summary>
+    private async Task LoadCopiedJobAsync(Guid id)
+    {
+        CopyJob? primary = null;
+        try
+        {
+            primary = await PipeClient.CallAsync<CopyJob>(Commands.GetJob, new IdRequest { Id = id });
+        }
+        catch (Exception)
+        {
+            // Gone, or the service does not answer: the page says the job copied is not there.
+        }
+        _vm.SetCopiedJob(primary);
     }
 
     public Guid JobId => _vm.JobId;

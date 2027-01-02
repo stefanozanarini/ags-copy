@@ -57,6 +57,18 @@ public interface ITargetStore : ISourceStore
         length = 0;
         return null;
     }
+
+    /// <summary>
+    /// A file opened to write at any offset, made if it is not there (a backup copy writes only the blocks of a
+    /// disk image that changed); null when the store cannot (Microsoft 365).
+    /// </summary>
+    Stream? OpenRandom(string relative) => null;
+
+    /// <summary>
+    /// Copies a file to another name within the store, without the data going through this computer where the store
+    /// can (a disk, a share); false when it cannot, and the caller does without.
+    /// </summary>
+    bool CopyWithin(string from, string to) => false;
 }
 
 public static class SyncPath

@@ -124,6 +124,39 @@ Check ((Text "$work\restore\sub\b.txt") -eq 'b version 1') 'deleted b.txt restor
 $refused = Call 'restore.start' @{ jobId = $job.id; items = @('a.txt'); target = "$src\restore" } -AllowError
 Check (-not $refused.ok -and $refused.error -like '*read-only*') 'restore into the source refused'
 
+Step 'A backup copy of the job: after it, checked on the way, its versions kept'
+$copyDst = "$work\copy"
+$bad = Call 'jobs.save' @{ name = 'e2e-copy-bad'; destination = @{ path = $copyDst }; copyOf = @{ jobId = [guid]::NewGuid().ToString() } } -AllowError
+Check (-not $bad.ok -and $bad.error -like '*gone*') "a copy of a job that is not there is refused: $($bad.error)"
+$cjobCopy = Call 'jobs.save' @{
+    name = 'e2e-copy'
+    destination = @{ path = $copyDst }
+    copyOf = @{ jobId = $job.id; afterJob = $true; retentionDays = 60 }
+}
+Check ($cjobCopy.source.path -eq $dst) "the copy reads the job's destination ($($cjobCopy.source.path))"
+$bad = Call 'jobs.save' @{ name = 'e2e-copy-of-copy'; destination = @{ path = "$work\copy2" }; copyOf = @{ jobId = $cjobCopy.id } } -AllowError
+Check (-not $bad.ok -and $bad.error -like '*not another copy*') "a copy of a copy is refused: $($bad.error)"
+Start-Sleep -Seconds 2
+[System.IO.File]::WriteAllText("$src\a.txt", "version 3`r`n$text")
+$run = RunJob $job.id
+Check ($run.outcome -eq 'Success') "job outcome $($run.outcome): $($run.message)"
+WaitFor { $s = JobStatus $cjobCopy.id; $s.lastRun -and -not $s.running -and -not $s.waitingForJob } 300 'the backup copy after the job' | Out-Null
+$crun = (JobStatus $cjobCopy.id).lastRun
+Check ($crun.outcome -eq 'Success') "copy outcome $($crun.outcome): $($crun.message)"
+Check ($crun.trigger -eq 'AfterJob') "the copy started after the job ($($crun.trigger))"
+Check ((Text "$copyDst\a.txt").StartsWith('version 3')) 'a.txt in the copy'
+$copyVersions = Get-ChildItem "$copyDst\_AGS-Copy-Versions" -Directory
+Check ($copyVersions.Count -eq (Get-ChildItem "$dst\_AGS-Copy-Versions" -Directory).Count) "the job's versions folders copied ($($copyVersions.Count))"
+Check (-not (Test-Path "$copyDst\locked.txt.agscopy-tmp")) 'no temporary files left'
+# The job's versions go; the copy keeps them for its own retention.
+Remove-Item -Recurse -Force "$dst\_AGS-Copy-Versions"
+$crun = RunJob $cjobCopy.id
+Check ($crun.outcome -eq 'Success') "manual copy outcome $($crun.outcome): $($crun.message)"
+Check ((Get-ChildItem "$copyDst\_AGS-Copy-Versions" -Directory).Count -eq $copyVersions.Count) 'versions the job removed stay in the copy'
+$refused = Call 'restore.start' @{ jobId = $cjobCopy.id; items = @('a.txt'); target = "$dst\restore" } -AllowError
+Check (-not $refused.ok) 'restore from the copy into the job it copies refused'
+Call 'jobs.delete' @{ id = $cjobCopy.id } | Out-Null
+
 Step 'A job with two sources, each in its own folder'
 $src2 = "$work\src2"
 $multi = "$work\multi"

@@ -21,6 +21,8 @@ public static class StatusBuilder
                 Destination = job.DestinationSummary,
                 Schedule = job.Schedule,
                 Running = running != null,
+                WaitingForJob = executor.IsWaiting(job.Id),
+                CopyOf = job.CopyOf is { } c ? store.Get(c.JobId)?.Name ?? "?" : null,
                 RunStartedUtc = running?.Record.StartUtc,
                 ProgressFiles = running?.Files ?? 0,
                 ProgressBytes = running?.Bytes ?? 0,

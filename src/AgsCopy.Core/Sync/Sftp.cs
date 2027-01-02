@@ -134,6 +134,8 @@ public sealed class SftpStore(SftpClient client, SftpLocation location) : ITarge
 
     public Stream Create(string relative) => client.Create(Remote(relative));
 
+    public Stream? OpenRandom(string relative) => client.Open(Remote(relative), FileMode.OpenOrCreate, FileAccess.ReadWrite);
+
     public Stream? OpenAppend(string relative, out long length)
     {
         length = 0;

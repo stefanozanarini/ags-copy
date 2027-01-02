@@ -36,10 +36,16 @@ public sealed class JobStore
     /// <summary>Adds or replaces a job, encrypting any new password.</summary>
     public CopyJob Save(CopyJob job, string? lang)
     {
+        var copies = new List<Guid>();
         lock (_lock)
         {
             var existing = _jobs.FirstOrDefault(j => j.Id == job.Id);
             job = Json.Clone(job);
+            if (job.CopyOf is { } copyOf)
+            {
+                var primary = _jobs.FirstOrDefault(j => j.Id == copyOf.JobId);
+                ApplyPrimary(job, primary, existing, lang);
+            }
             for (var i = 0; i < job.Sources.Count; i++)
             {
                 var source = job.Sources[i];
@@ -58,10 +64,17 @@ public sealed class JobStore
 
             if (existing != null) _jobs[_jobs.IndexOf(existing)] = job;
             else _jobs.Add(job);
+            // Its backup copies follow: the folder they read, the passwords its files were encrypted with.
+            foreach (var copy in _jobs.Where(j => j.CopyOf?.JobId == job.Id))
+            {
+                copies.Add(copy.Id);
+                RefreshCopy(copy, job);
+            }
             Persist();
         }
         _log.LogInformation("Job {Name} ({Id}) saved", job.Name, job.Id);
         Changed?.Invoke(job.Id);
+        foreach (var id in copies) Changed?.Invoke(id);
         return Json.Clone(job);
     }
 
@@ -127,6 +140,67 @@ public sealed class JobStore
         return removed;
     }
 
+    /// <summary>
+    /// A backup copy as it is saved: it reads the destination of the job it copies (only its path is kept here: the
+    /// run takes the account from that job), copies as it is (no mode, compression or versions of its own), and keeps
+    /// that job's passwords.
+    /// </summary>
+    /// <summary>A backup copy from a client with what the service fills in (the folder it reads), before it is checked.</summary>
+    public CopyJob PrepareCopy(CopyJob job, string? lang)
+    {
+        if (job.CopyOf == null) return job;
+        lock (_lock)
+        {
+            job = Json.Clone(job);
+            ApplyPrimary(job, _jobs.FirstOrDefault(j => j.Id == job.CopyOf!.JobId), _jobs.FirstOrDefault(j => j.Id == job.Id), lang);
+            return job;
+        }
+    }
+
+    private static void ApplyPrimary(CopyJob job, CopyJob? primary, CopyJob? existing, string? lang)
+    {
+        var copyOf = job.CopyOf!;
+        if (primary == null) throw new ServiceException(Loc.Tl(lang, "val.copy.nojob"));
+        if (primary.Id == job.Id || primary.IsBackupCopy) throw new ServiceException(Loc.Tl(lang, "val.copy.ofcopy"));
+        if (copyOf.Destination < 0 || copyOf.Destination >= primary.Destinations.Count) copyOf.Destination = 0;
+        var from = primary.Destinations[copyOf.Destination];
+        if (from.IsM365 || PathUtil.IsAzureVm(from.Path)) throw new ServiceException(Loc.Tl(lang, "val.copy.m365"));
+        if (job.Options.Encrypt && primary.Options.Encrypt) throw new ServiceException(Loc.Tl(lang, "val.copy.encrypted"));
+        copyOf.RetentionDays = Math.Clamp(copyOf.RetentionDays, 0, BackupCopyOptions.MaxRetentionDays);
+        copyOf.JobEncryption = Json.Clone(primary.Encryption) ?? existing?.CopyOf?.JobEncryption;
+        job.Source = new JobEndpoint { Path = from.Path };
+        job.ExtraSources = [];
+        job.Mode = CopyMode.Copy;
+        job.DeletionConfirmed = false;
+        job.Options.Compress = false;
+        job.Options.KeepVersions = false;
+        job.Options.UseShadowCopy = false;
+    }
+
+    private static void RefreshCopy(CopyJob copy, CopyJob primary)
+    {
+        var copyOf = copy.CopyOf!;
+        if (copyOf.Destination >= primary.Destinations.Count) copyOf.Destination = 0;
+        copy.Source = new JobEndpoint { Path = primary.Destinations[copyOf.Destination].Path };
+        if (primary.Encryption != null) copyOf.JobEncryption = Json.Clone(primary.Encryption);
+    }
+
+    /// <summary>
+    /// A backup copy takes the current passwords of the job it copies (a copy imported without them, a job whose
+    /// password changed): kept, so restores from the copy open its files.
+    /// </summary>
+    public void RefreshCopy(Guid copyId)
+    {
+        lock (_lock)
+        {
+            var copy = _jobs.FirstOrDefault(j => j.Id == copyId);
+            if (copy?.CopyOf is not { } copyOf || _jobs.FirstOrDefault(j => j.Id == copyOf.JobId) is not { } primary) return;
+            var before = System.Text.Json.JsonSerializer.Serialize(copy, Json.Options);
+            RefreshCopy(copy, primary);
+            if (System.Text.Json.JsonSerializer.Serialize(copy, Json.Options) != before) Persist();
+        }
+    }
+
     /// <summary>The job as clients may see it: no password or key material at all.</summary>
     public static CopyJob Sanitize(CopyJob job)
     {
@@ -139,6 +213,8 @@ public sealed class JobStore
             c.ProtectedPassword = c.ProtectedPrivateKey = null;
             c.Password = c.PrivateKey = null;
         }
+        // The passwords of the job copied are the service's alone.
+        if (copy.CopyOf != null) copy.CopyOf.JobEncryption = null;
         if (copy.Encryption is { } e)
         {
             e.HasPassword = !string.IsNullOrEmpty(e.ProtectedPassword);

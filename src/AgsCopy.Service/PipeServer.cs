@@ -210,7 +210,7 @@ public sealed class PipeServer(
 
             case Commands.SaveJob:
             {
-                var job = P<CopyJob>();
+                var job = store.PrepareCopy(P<CopyJob>(), lang);
                 // Checked with the network accounts' users in place, as the run will connect.
                 var errors = JobValidator.Validate(network.Apply(job, lang), lang);
                 errors.AddRange(m365.Check(job, lang));

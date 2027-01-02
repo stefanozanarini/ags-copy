@@ -9,9 +9,9 @@ namespace AgsCopy.Core.Tests;
 
 public class VmImageTests : IDisposable
 {
-    private const long Size = 20L << 20; // 5 blocks of 4 MiB
+    internal const long Size = 20L << 20; // 5 blocks of 4 MiB
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "agscopy-vm-" + Guid.NewGuid().ToString("N"));
-    private static readonly AzureVmLocation Location = AzureVmLocation.TryParse("azvm://00000000-0000-0000-0000-000000000001/rg-prod/srv01")!;
+    internal static readonly AzureVmLocation Location = AzureVmLocation.TryParse("azvm://00000000-0000-0000-0000-000000000001/rg-prod/srv01")!;
 
     public void Dispose()
     {
@@ -19,7 +19,7 @@ public class VmImageTests : IDisposable
     }
 
     /// <summary>Azure with disks in memory: a snapshot is a copy of the disk; a SAS names it.</summary>
-    private sealed class FakeAzure : IAzureCompute
+    internal sealed class FakeAzure : IAzureCompute
     {
         public readonly Dictionary<string, byte[]> Disks = new() { ["/disks/os"] = new byte[Size] };
         public readonly Dictionary<string, byte[]> Snapshots = [];
@@ -49,7 +49,7 @@ public class VmImageTests : IDisposable
         public static string Id(string sas) => sas[4..sas.IndexOf('#')];
     }
 
-    private sealed class FakeReader(FakeAzure azure, string sas, byte[] data) : ISnapshotReader
+    internal sealed class FakeReader(FakeAzure azure, string sas, byte[] data) : ISnapshotReader
     {
         public DiskChanges Changes(long diskSize, string? previousSas)
         {
