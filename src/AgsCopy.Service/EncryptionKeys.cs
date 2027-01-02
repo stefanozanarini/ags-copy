@@ -71,6 +71,12 @@ public static class EncryptionKeys
             if (e.ProtectedPassword is { } p) passwords.Add(Unprotect(p));
             passwords.AddRange(e.Previous.Where(x => x.ProtectedPassword.Length > 0).Select(x => Unprotect(x.ProtectedPassword)));
         }
+        // A backup copy holds the files of the job it copies, encrypted with that job's passwords.
+        if (job?.CopyOf?.JobEncryption is { } c)
+        {
+            if (c.ProtectedPassword is { } p) passwords.Add(Unprotect(p));
+            passwords.AddRange(c.Previous.Where(x => x.ProtectedPassword.Length > 0).Select(x => Unprotect(x.ProtectedPassword)));
+        }
         return CryptKey.Candidates(passwords);
     }
 

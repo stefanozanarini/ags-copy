@@ -506,6 +506,14 @@ public sealed class JobEditorViewModel : ObservableObject
         IntervalMinutes = s.IntervalMinutes;
         RunMissed = s.RunMissed;
 
+        if (job.CopyOf is { } copyOf)
+        {
+            _copyOf = Json.Clone(copyOf);
+            _copyFrom = job.Source.Path;
+            CopyRetentionDays = copyOf.RetentionDays;
+            CopyAfterJob = copyOf.AfterJob;
+        }
+
         Steps = ["page.endpoints", "page.options", "page.schedule", "page.summary"];
         _baseline = System.Text.Json.JsonSerializer.Serialize(ToJob(), Json.Options);
         if (job.Sources.Concat(job.Destinations).Any(e => e.IsM365)) _ = LoadM365NamesAsync();
@@ -601,6 +609,69 @@ public sealed class JobEditorViewModel : ObservableObject
     }
 
     public bool IsMultiSource => Sources.Count > 1;
+
+    // Backup copy
+    private readonly BackupCopyOptions? _copyOf;
+    private string _copyFrom = "";
+    private string _copyJobName = "";
+    private List<string> _copyDestinations = [];
+    private List<string> _copyPaths = [];
+    private bool _copyPrimaryEncrypts;
+    private bool _copyAfterJob = true;
+    private int _copyRetentionDays = 30;
+
+    /// <summary>The job is a backup copy of another job: it reads that job's destination instead of sources.</summary>
+    public bool IsBackupCopy => _copyOf != null;
+    public bool IsNotBackupCopy => _copyOf == null;
+
+    /// <summary>The job copied, once loaded from the service (null when it is gone).</summary>
+    public void SetCopiedJob(CopyJob? primary)
+    {
+        if (_copyOf == null) return;
+        _copyJobName = primary?.Name ?? Loc.T("copy.nojob");
+        _copyDestinations = primary?.Destinations.Select(d => d.Label).ToList() ?? [];
+        _copyPaths = primary?.Destinations.Select(d => d.Path).ToList() ?? [];
+        _copyPrimaryEncrypts = primary?.Options.Encrypt == true;
+        if (primary != null)
+        {
+            if (_copyOf.Destination >= primary.Destinations.Count) _copyOf.Destination = 0;
+            _copyFrom = primary.Destinations[_copyOf.Destination].Path;
+        }
+        OnPropertyChanged(nameof(CopyJobName));
+        OnPropertyChanged(nameof(CopyDestinations));
+        OnPropertyChanged(nameof(CopyDestination));
+        OnPropertyChanged(nameof(ShowCopyDestinations));
+        OnPropertyChanged(nameof(CopyFrom));
+        OnPropertyChanged(nameof(CopyPrimaryEncrypts));
+        OnPropertyChanged(nameof(CanEncrypt));
+        RefreshSummary();
+    }
+
+    public Guid? CopiedJobId => _copyOf?.JobId;
+    public string CopyJobName => _copyJobName;
+    public string CopyFrom => _copyFrom;
+    public List<string> CopyDestinations => _copyDestinations;
+    public bool ShowCopyDestinations => _copyDestinations.Count > 1;
+    public bool CopyPrimaryEncrypts => _copyPrimaryEncrypts;
+
+    /// <summary>A job that is not a backup copy of an encrypted job may encrypt.</summary>
+    public bool CanEncrypt => !_copyPrimaryEncrypts;
+
+    public int CopyDestination
+    {
+        get => _copyOf?.Destination ?? 0;
+        set
+        {
+            if (_copyOf == null || value < 0 || value == _copyOf.Destination) return;
+            _copyOf.Destination = value;
+            if (value < _copyPaths.Count) _copyFrom = _copyPaths[value];
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CopyFrom));
+        }
+    }
+
+    public bool CopyAfterJob { get => _copyAfterJob; set => Set(ref _copyAfterJob, value); }
+    public int CopyRetentionDays { get => _copyRetentionDays; set => Set(ref _copyRetentionDays, value); }
 
     /// <summary>The job backs up an Azure VM: the VM options apply, the file ones mostly do not.</summary>
     public bool IsVmJob => Sources.Any(s => s.IsAzureVm);
@@ -926,6 +997,19 @@ public sealed class JobEditorViewModel : ObservableObject
         job.Source = sources[0];
         job.ExtraSources = sources.Skip(1).ToList();
         if (sources.Count == 1) job.Source.Folder = null;
+        if (_copyOf != null)
+        {
+            // The service fills in the folder read, with the account of the job copied.
+            job.Source = new JobEndpoint { Path = _copyFrom };
+            job.ExtraSources = [];
+            job.CopyOf = new BackupCopyOptions
+            {
+                JobId = _copyOf.JobId,
+                Destination = _copyOf.Destination,
+                AfterJob = _copyAfterJob,
+                RetentionDays = _copyRetentionDays,
+            };
+        }
         var destinations = Destinations.Select(d => d.ToEndpoint()).DefaultIfEmpty(new JobEndpoint()).ToList();
         foreach (var d in destinations) d.Folder = null;
         job.Destination = destinations[0];

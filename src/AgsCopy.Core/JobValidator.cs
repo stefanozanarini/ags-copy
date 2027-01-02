@@ -72,6 +72,11 @@ public static class JobValidator
         if (o.Processes is < 1 or > CopyOptions.MaxProcesses) errors.Add(Loc.Fl(lang, "val.processes", CopyOptions.MaxProcesses));
         if (o.Retries < 0 || o.RetryWaitSeconds < 0) errors.Add(T("val.retries"));
         if (o.LineOutageMinutes is < 0 or > CopyOptions.MaxLineOutageMinutes) errors.Add(T("val.lineoutage"));
+        if (job.CopyOf is { } copyOf)
+        {
+            if (copyOf.JobId == job.Id) errors.Add(T("val.copy.ofcopy"));
+            if (copyOf.RetentionDays is < 0 or > BackupCopyOptions.MaxRetentionDays) errors.Add(T("val.copy.retention"));
+        }
         if (o.BandwidthMbps is < 0 or > 100_000 || double.IsNaN(o.BandwidthMbps)) errors.Add(T("val.bandwidth"));
         if ((sources.Any(x => x.IsUrl) || destinations.Any(x => x.IsUrl)) && !string.IsNullOrWhiteSpace(o.ExtraArguments)) errors.Add(T("val.sftpargs"));
         if (RobocopyArgs.SourceWritingSwitches(o.ExtraArguments) is { Count: > 0 } forbidden)

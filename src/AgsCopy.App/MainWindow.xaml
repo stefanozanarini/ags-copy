@@ -100,6 +100,7 @@
                         <Button.ContextMenu>
                             <ContextMenu>
                                 <MenuItem x:Name="DuplicateItem" Header="{l:T main.duplicate}" l:Fluent.Glyph="&#xE8C8;" Click="Duplicate_Click" />
+                                <MenuItem x:Name="NewCopyItem" Header="{l:T main.newcopy}" l:Fluent.Glyph="&#xE8F1;" Click="NewCopy_Click" />
                                 <Separator />
                                 <MenuItem x:Name="DeleteItem" Header="{l:T main.delete}" l:Fluent.Glyph="&#xE74D;" Click="Delete_Click" />
                             </ContextMenu>
@@ -135,6 +136,7 @@
                             <MenuItem x:Name="TreeHistoryItem" Header="{l:T main.history}" l:Fluent.Glyph="&#xE81C;" Click="History_Click" />
                             <Separator />
                             <MenuItem x:Name="TreeDuplicateItem" Header="{l:T main.duplicate}" l:Fluent.Glyph="&#xE8C8;" Click="Duplicate_Click" />
+                            <MenuItem x:Name="TreeNewCopyItem" Header="{l:T main.newcopy}" l:Fluent.Glyph="&#xE8F1;" Click="NewCopy_Click" />
                             <MenuItem x:Name="TreeDeleteItem" Header="{l:T main.delete}" l:Fluent.Glyph="&#xE74D;" Click="Delete_Click" />
                         </ContextMenu>
                     </TreeView.ContextMenu>

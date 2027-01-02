@@ -27,6 +27,23 @@ public static class JobDescriber
         var sources = job.Sources;
         var src = string.Join(", ", sources.Select(x => x.Label));
         var dst = string.Join(", ", job.Destinations.Select(x => x.Label));
+
+        // A backup copy: what another job wrote, copied as it is and checked on the way.
+        if (job.CopyOf is { } copyOf)
+        {
+            foreach (var d in job.Destinations) Add(SummaryLevel.Info, "sum.copy.what", src, d.Label);
+            Add(SummaryLevel.Info, "sum.copy.check");
+            Add(SummaryLevel.Info, copyOf.RetentionDays > 0 ? "sum.copy.retention" : "sum.copy.retention.forever", copyOf.RetentionDays);
+            if (job.Options.Encrypt) Add(SummaryLevel.Info, "sum.copy.encrypt");
+            if (job.Options.LineOutageMinutes > 0) Add(SummaryLevel.Info, "sum.line", job.Options.LineOutageMinutes);
+            if (job.Options.BandwidthMbps > 0) Add(SummaryLevel.Info, "sum.bandwidth", job.Options.BandwidthMbps);
+            if (copyOf.AfterJob) Add(SummaryLevel.Info, "sum.copy.after");
+            if (job.Schedule.Kind != ScheduleKind.Manual || !copyOf.AfterJob)
+                lines.Add(new SummaryLine(SummaryLevel.Info, Loc.T("sum.schedule") + " " + DescribeSchedule(job.Schedule)));
+            Add(SummaryLevel.Info, "sum.copy.yield");
+            if (!job.Enabled) Add(SummaryLevel.Warning, "sum.disabled");
+            return lines;
+        }
         if (job.MultiDestination) Add(SummaryLevel.Info, "sum.dests", job.Destinations.Count, dst);
         for (var d = 0; d < job.Destinations.Count; d++)
         {

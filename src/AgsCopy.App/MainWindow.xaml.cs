@@ -127,6 +127,7 @@ public partial class MainWindow : Window
         var sel = Selected;
         NewButton.IsEnabled = _online;
         DuplicateItem.IsEnabled = _online && sel != null;
+        NewCopyItem.IsEnabled = DuplicateItem.IsEnabled;
         DeleteItem.IsEnabled = _online && sel is { Running: false };
         JobMenuButton.IsEnabled = DuplicateItem.IsEnabled;
         RunButton.IsEnabled = _online && sel is { Running: false };
@@ -186,6 +187,7 @@ public partial class MainWindow : Window
         TreeStopItem.IsEnabled = StopButton.IsEnabled;
         TreeHistoryItem.IsEnabled = HistoryButton.IsEnabled;
         TreeDuplicateItem.IsEnabled = DuplicateItem.IsEnabled;
+        TreeNewCopyItem.IsEnabled = DuplicateItem.IsEnabled;
         TreeDeleteItem.IsEnabled = DeleteItem.IsEnabled;
     }
 
@@ -368,6 +370,24 @@ public partial class MainWindow : Window
         foreach (var c in job.Sources.Concat(job.Destinations).Select(e => e.Credential))
             if (c != null) c.HasPassword = false;
         OpenNew(job);
+    }
+
+    /// <summary>A new backup copy of the selected job: it reads that job's destination and copies it elsewhere.</summary>
+    private async void NewCopy_Click(object sender, RoutedEventArgs e)
+    {
+        var primary = await LoadSelectedAsync();
+        if (primary == null) return;
+        if (primary.IsBackupCopy)
+        {
+            Ui.Error(this, new Exception(Loc.T("val.copy.ofcopy")));
+            return;
+        }
+        OpenNew(new CopyJob
+        {
+            Name = Loc.F("editor.copyname", primary.Name),
+            Source = new JobEndpoint { Path = primary.Destination.Path },
+            CopyOf = new BackupCopyOptions { JobId = primary.Id },
+        });
     }
 
     private async Task<CopyJob?> LoadSelectedAsync()

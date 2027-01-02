@@ -24,6 +24,8 @@ public enum RunTrigger
     Api,
     /// <summary>agscopy.exe, from a prompt, a script or an RMM agent.</summary>
     Command,
+    /// <summary>A backup copy started when the job it copies ended.</summary>
+    AfterJob,
 }
 
 public sealed class RunRecord

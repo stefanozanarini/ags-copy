@@ -76,6 +76,8 @@ public sealed class JobRow : ObservableObject
 
     /// <summary>Under the job name in the tree: the schedule, or when it runs next.</summary>
     public string NextRunLine => _s is { Running: true, Current: { } c } ? Tail(c)
+        : _s.WaitingForJob ? Loc.F("main.copy.waiting", _s.CopyOf)
+        : _s.CopyOf != null && _s.NextRunLocal == null ? Loc.F("main.copy.of", _s.CopyOf)
         : _s.NextRunLocal is { } n ? Loc.F("main.nextrun", Fmt.DateTime(n)) : ScheduleText;
 
     /// <summary>The whole line under the job name, for its tooltip: a path is shortened there.</summary>
@@ -93,6 +95,7 @@ public sealed class JobRow : ObservableObject
         get
         {
             if (_s.Running) return Progress.Describe(_s);
+            if (_s.WaitingForJob) return Loc.F("main.copy.waiting", _s.CopyOf);
             return _s.LastRun is { } r
                 ? Loc.T("outcome." + r.Outcome) + " · " + Fmt.DateTime(r.StartUtc.ToLocalTime())
                 : Loc.T("main.never");

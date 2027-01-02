@@ -59,6 +59,15 @@ public sealed class CopyJob
     public VmBackupOptions Vm { get; set; } = new();
 
     /// <summary>
+    /// Set for a backup copy: the job reads what another job wrote in one of its destinations (<see cref="Source"/>
+    /// is that destination, filled in by the service) and copies it to its own destinations, checking it on the way.
+    /// </summary>
+    public BackupCopyOptions? CopyOf { get; set; }
+
+    [JsonIgnore]
+    public bool IsBackupCopy => CopyOf != null;
+
+    /// <summary>
     /// The user ticked "I understand files will be deleted". Required for Mirror.
     /// </summary>
     public bool DeletionConfirmed { get; set; }
@@ -506,6 +515,33 @@ public enum VmFullEvery
 /// starts a new full instead, which begins a new chain (its own folder and .vhd per disk): retention removes whole
 /// chains, so the fuller the fulls, the finer the retention.
 /// </summary>
+/// <summary>What a backup copy copies, when, and how long it keeps what the job it copies no longer has.</summary>
+public sealed class BackupCopyOptions
+{
+    public const int MaxRetentionDays = 3650;
+
+    /// <summary>The job copied.</summary>
+    public Guid JobId { get; set; }
+
+    /// <summary>Which of that job's destinations is read (0 = its first).</summary>
+    public int Destination { get; set; }
+
+    /// <summary>Runs when the job copied ends well (or with warnings), besides its own schedule if it has one.</summary>
+    public bool AfterJob { get; set; } = true;
+
+    /// <summary>
+    /// Days the copy keeps what the job copied no longer has (its folders of versions, the chains of a VM backup,
+    /// files it deleted). 0 = for ever.
+    /// </summary>
+    public int RetentionDays { get; set; } = 30;
+
+    /// <summary>
+    /// The passwords of the job copied, kept by the service (DPAPI) so its encrypted files can be checked and
+    /// restored from the copy, also after that job is deleted. Never sent to clients.
+    /// </summary>
+    public JobEncryption? JobEncryption { get; set; }
+}
+
 public sealed class VmBackupOptions
 {
     public const int MaxFullDays = 365;
